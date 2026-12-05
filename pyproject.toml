@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "inihome-workflow-engine"
+version = "0.1.0"
+description = "INIHOME Workflow Engine: Construction & Property Purchase customer journeys"
+requires-python = ">=3.13"
+# Core engine dependencies ONLY. The core/ package must stay pure (no DB/HTTP/IO).
+dependencies = [
+    "pydantic>=2.0,<3",
+]
+
+[project.optional-dependencies]
+# Developer 2 (dataset loader): Excel/JSON dataset ingestion
+loader = [
+    "openpyxl>=3.1",
+    "pandas>=2.2",
+]
+# Developer 2 (persistence layer)
+db = [
+    "sqlalchemy>=2.0",
+]
+# Developer 2 (REST API layer)
+api = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+]
+# Everything needed to run the full service
+all = [
+    "inihome-workflow-engine[loader,db,api]",
+]
+
+[dependency-groups]
+# Local development / test tooling (PEP 735; `pip install --group dev` with pip>=25.1)
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "ruff>=0.5",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["workflow_engine*"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers --strict-config"
+markers = [
+    "core: pure in-memory core engine tests (Developer 1)",
+    "db: persistence layer tests (Developer 2)",
+    "api: REST API tests (Developer 2)",
+]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["workflow_engine", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
