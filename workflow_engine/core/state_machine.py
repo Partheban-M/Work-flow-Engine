@@ -75,7 +75,11 @@ Outcome rules (``outcome_rules.action_code``)
                                                 re-derived after ``set_variable``)
     DENY_SKIP / REQUEST_WAIVER                  during SKIP / WAIVE: reject the skip (the
                                                 latter only without waiver approvals)
-    CANCEL_CASE / CLOSE_INSTANCE / CLOSE_WORKFLOW  end the case; open tasks -> CANCELLED
+    CANCEL_CASE / CLOSE_WORKFLOW                end the case; open tasks -> CANCELLED
+    CLOSE_INSTANCE                              close the current (repeating) task instance
+                                                -- or the target's -- as COMPLETED; the
+                                                case stays open (v3: lot accepted, ticket
+                                                closed, visit done)
     ESCALATE, REQUEST_WAIVER (outside a skip), CREATE_NEXT_INSTANCE,
     RELEASE_PAYMENT_MILESTONE, FREEZE_PAYMENT_MILESTONE
                                                 returned as ``ExternalAction`` for the API
@@ -127,6 +131,7 @@ from .errors import (
     ExceptionDefinitionNotFoundError,
     HardStopViolationError,
     InvalidTransitionError,
+    RuleSyntaxError,
     SkipNotAllowedError,
     TaskNotFoundError,
     VariableValidationError,
@@ -135,6 +140,7 @@ from .errors import (
 from .rule_evaluator import (
     MISSING,
     coerce_value,
+    compile_expression,
     determine_variant,
     evaluate_expression,
     evaluate_outcome_rules,
@@ -180,6 +186,8 @@ _EXCEPTION_ACTIONS: Final[dict[str, str]] = {
     ActionCode.BLOCK_TASK.value: _EX_DELAY,
     ActionCode.AWAIT_DOCUMENT.value: _EX_DELAY,
     ActionCode.ESCALATE.value: _EX_DELAY,
+    # v3 EX-C: held (BLOCKED) until the customer approves the change request
+    ActionCode.CHANGE_REQUEST.value: _EX_DELAY,
     ActionCode.REOPEN_TASK.value: _EX_REDO,
     ActionCode.RESET_TASK.value: _EX_REDO,
     ActionCode.CANCEL_CASE.value: _EX_CANCEL,
@@ -235,12 +243,23 @@ class ActionRequest(FrozenModel):
 # ======================================================================================
 
 
+def _is_failure_edge(dep: TaskDependencySpec) -> bool:
+    """v3 ``DEPENDENCY_FAILURE``: routes a failure to its handler; never blocks."""
+    return (dep.dependency_type or "").strip().upper() == "FAILURE"
+
+
+def _is_exception_edge(dependency_type: str | None) -> bool:
+    return (dependency_type or "").strip().upper() == "EXCEPTION"
+
+
 def validate_dag(definition: WorkflowDefinition) -> tuple[str, ...]:
     """Return task IDs in a deterministic topological order.
 
     Ties are broken by (phase sequence, task sequence, task_id). Conditional dependency
     rows (non-blank ``condition``) are skipped: they model runtime loops such as
     ``PER_POUR`` / ``PER_FLOOR`` back edges and are evaluated when readiness is computed.
+    ``FAILURE`` rows are skipped too: v3 ``DEPENDENCY_FAILURE`` never blocks (they route a
+    failed task to its handler, e.g. into C08.10 NCR).
 
     Raises:
         CyclicDependencyError: with ``cycle_path`` such as ``["A", "B", "C", "A"]`` where
@@ -251,7 +270,7 @@ def validate_dag(definition: WorkflowDefinition) -> tuple[str, ...]:
     predecessors: dict[str, list[str]] = {t: [] for t in rank}
     indegree = dict.fromkeys(rank, 0)
     for dep in definition.task_dependencies:
-        if dep.condition is not None and dep.condition.strip() != "":
+        if (dep.condition is not None and dep.condition.strip() != "") or _is_failure_edge(dep):
             continue
         successors[dep.depends_on_task_id].append(dep.task_id)
         predecessors[dep.task_id].append(dep.depends_on_task_id)
@@ -567,6 +586,10 @@ class _Session:
             and state.status in _STARTED_STATUSES
         ):
             return True
+        if _is_exception_edge(dependency_type):
+            # v3 DEPENDENCY_EXCEPTION: resolved once the handler instance is closed
+            # (COMPLETED / CANCELLED / dormant) - no open exception instance remains
+            return self.d.is_terminal(state.status)
         return self.d.satisfies_dependency(state.status)
 
 
@@ -591,7 +614,10 @@ def _blockers(s: _Session, state: TaskInstanceState) -> list[str]:
     blocking: list[str] = []
     for rows in groups.values():
         active = [
-            r for r in rows if r.condition is None or evaluate_expression(r.condition, s.context)
+            r
+            for r in rows
+            if not _is_failure_edge(r)
+            and (r.condition is None or evaluate_expression(r.condition, s.context))
         ]
         if not active:
             continue
@@ -817,6 +843,30 @@ def _waiver_granted(s: _Session, hs: HardStopSpec, approvals: Sequence[str]) -> 
     return bool(set(approvals) & roles) if roles else bool(approvals)
 
 
+def _is_gate_expression(definition: WorkflowDefinition, gate_condition: str | None) -> bool:
+    """Whether ``gate_condition`` is a machine-checkable expression.
+
+    The v3 workbook states most gates as prose (``Receipt``, ``Opinion = Clear``); those
+    are descriptive and enforced by the gate task's own outcome rules. An expression is
+    enforced when it parses and every variable it reads is declared in
+    ``condition_variables`` (or is a ``task.*`` gate variable). Without a variable
+    catalog every parseable expression is enforced.
+    """
+    if gate_condition is None or not gate_condition.strip():
+        return False
+    try:
+        compiled = compile_expression(gate_condition)
+    except RuleSyntaxError:
+        return False
+    if not definition.condition_variables:
+        return True
+    declared = {v.variable_name for v in definition.condition_variables}
+    return all(
+        name.startswith("task.") or name in declared or name.split(".")[0] in declared
+        for name in compiled.variables
+    )
+
+
 def _check_gate_hard_stops(
     s: _Session, state: TaskInstanceState, request: ActionRequest
 ) -> list[str]:
@@ -825,7 +875,9 @@ def _check_gate_hard_stops(
     waived: list[str] = []
     violated: list[HardStopSpec] = []
     for hs in s.d.hard_stops_for(state.task_id):
-        if hs.gate_condition is None or evaluate_expression(hs.gate_condition, ctx):
+        if not _is_gate_expression(s.d, hs.gate_condition) or evaluate_expression(
+            hs.gate_condition, ctx
+        ):
             continue
         if hs.hard_stop_level is HardStopLevel.WAIVER_ONLY and _waiver_granted(
             s, hs, request.waiver_approvals
@@ -1279,7 +1331,17 @@ def _run_outcome_rules(
             case ActionCode.CANCEL_CASE:
                 s.close_case(InstanceStatus.CANCELLED, note)
                 return
-            case ActionCode.CLOSE_INSTANCE | ActionCode.CLOSE_WORKFLOW:
+            case ActionCode.CLOSE_INSTANCE:
+                for target in _targets(s, a.target_task_id, current):
+                    if not s.d.is_terminal(target.status):
+                        s.update(
+                            target,
+                            note=note,
+                            status=TaskStatus.COMPLETED,
+                            status_reason=f"CLOSE_INSTANCE:{a.rule_id}",
+                            completed_at=s.now,
+                        )
+            case ActionCode.CLOSE_WORKFLOW:
                 s.close_case(InstanceStatus.COMPLETED, f"{code.value}:{a.rule_id}")
                 return
             case _ if code in _EXTERNAL_ONLY:
@@ -1483,9 +1545,9 @@ def _do_report_issue(s: _Session, state: TaskInstanceState, request: ActionReque
         case _:  # CANCEL_CASE
             s.close_case(InstanceStatus.CANCELLED, note)
             return
-    if token == ActionCode.ESCALATE:
+    if token in (ActionCode.ESCALATE, ActionCode.CHANGE_REQUEST):
         s.request_external(
-            ActionCode.ESCALATE,
+            ActionCode(token),
             s.get(state.task_id, state.instance_key),
             target_task_id=te.handler_task_id,
             role_id=te.escalation_role_id,

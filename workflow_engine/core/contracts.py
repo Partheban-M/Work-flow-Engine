@@ -783,6 +783,7 @@ class ConditionVariableSpec(FrozenModel):
     task that captures the value.
     """
 
+    variable_id: str | None = None
     variable_name: Id
     scope: str = "WORKFLOW"
     workflow_id: str | None = None
@@ -821,11 +822,12 @@ class ActionCodeSpec(FrozenModel):
 
 
 class StatusMappingSpec(FrozenModel):
-    """``status_mapping`` sheet (optional): maps a source / display status to an engine
-    :class:`TaskStatus`. PROVISIONAL columns."""
+    """``status_mapping`` sheet: maps a legacy / display status to an engine
+    :class:`TaskStatus` (+ the ``status_reason`` that distinguishes e.g. READY)."""
 
     source_status: Id = Field(validation_alias=AliasChoices("source_status", "legacy_status"))
     status_code: TaskStatus
+    status_reason: str | None = None
     workflow_id: str | None = None
     display_name: str | None = None
     description: str | None = None
@@ -1248,6 +1250,21 @@ class WorkflowDefinition(FrozenModel):
 
     def task_variant_overrides(self, variant_code: str) -> dict[str, TaskVariantSpec]:
         return {tv.task_id: tv for tv in self.task_variants if tv.variant_code == variant_code}
+
+    def variant_is_membership_list(self, variant_code: str) -> bool:
+        """True when ``task_variants`` lists the variant's tasks (v3 ``VARIANT_FILTER``):
+        it has at least one plain row (included, no override columns). Tasks without a
+        row are then not part of the variant."""
+        return variant_code in self._membership_variants
+
+    @cached_property
+    def _membership_variants(self) -> frozenset[str]:
+        overrides = ("mandatory_status", "skip_policy", "estimated_duration_days", "sla_days")
+        return frozenset(
+            tv.variant_code
+            for tv in self.task_variants
+            if tv.is_included and all(getattr(tv, f) is None for f in overrides)
+        )
 
     def triggers_for(self, task_id: str) -> tuple[TaskTriggerSpec, ...]:
         return tuple(t for t in self.task_triggers if t.task_id == task_id)

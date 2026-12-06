@@ -39,6 +39,20 @@ Values
     List operands accept a JSON list (``["ROUTE_B", "ROUTE_C"]``), a pipe list (``A|B``)
     or a comma list (``A,B``).
 
+Expression syntax
+    Python-style (``a == "X" and not b``) and the v3 workbook style (``a EQ "X" AND b =
+    true``) are both accepted: outside string literals the keywords ``EQ NEQ GT GTE LT LTE
+    IN NOT_IN AND OR NOT``, a single ``=`` and ``true`` / ``false`` / ``null`` are
+    rewritten to their Python forms before parsing.
+
+Variants (``VARIANT_FILTER``)
+    ``task_variants`` rows that only name a task (``is_included`` true, no override
+    columns) make that variant a *membership list*: tasks without a row are excluded. A
+    variant with only exclusion / override rows includes every task not excluded. A
+    ``selection_rule`` starting with ``default`` matches unconditionally (the v3 fallback
+    route). The value of the workflow's ``variant_variable`` wins when it is itself a
+    known ``variant_code``.
+
 Outcome execution (``rule_execution_config``)
     1. Rows of ``outcome_rules`` for the task are grouped by ``rule_id``; the rows'
        conditions (ordered by ``condition_seq``) are ANDed. A row without an operator is
@@ -56,6 +70,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -838,13 +853,44 @@ def _collect_variables(node: ast.AST, out: set[str]) -> None:
         _collect_variables(child, out)
 
 
+_STRING_LITERAL: Final = re.compile(r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""")
+_V3_KEYWORDS: Final = (
+    (re.compile(r"\bNOT_IN\b"), " not in "),
+    (re.compile(r"\bNEQ\b"), " != "),
+    (re.compile(r"\bGTE\b"), " >= "),
+    (re.compile(r"\bLTE\b"), " <= "),
+    (re.compile(r"\bEQ\b"), " == "),
+    (re.compile(r"\bGT\b"), " > "),
+    (re.compile(r"\bLT\b"), " < "),
+    (re.compile(r"\bIN\b"), " in "),
+    (re.compile(r"\bAND\b"), " and "),
+    (re.compile(r"\bOR\b"), " or "),
+    (re.compile(r"\bNOT\b"), " not "),
+    (re.compile(r"\btrue\b"), "True"),
+    (re.compile(r"\bfalse\b"), "False"),
+    (re.compile(r"\bnull\b"), "None"),
+    (re.compile(r"(?<![=!<>])=(?!=)"), " == "),
+)
+
+
+def _normalise_syntax(expression: str) -> str:
+    """Rewrite v3 workbook syntax (``a EQ "X" AND b = true``) to the Python form the
+    whitelist parser understands. String literals are left untouched."""
+    parts = _STRING_LITERAL.split(expression)
+    for i in range(0, len(parts), 2):  # even indexes are outside string literals
+        for pattern, replacement in _V3_KEYWORDS:
+            parts[i] = pattern.sub(replacement, parts[i])
+    return "".join(parts)
+
+
 @lru_cache(maxsize=1024)
 def compile_expression(expression: str) -> CompiledExpression:
     """Parse and whitelist-validate a boolean expression.
 
     Allowed: ``and``/``or``/``not``, ``== != < <= > >= in not in`` (chained comparisons
     included), variable names incl. dotted names (``site.special_noc_required``),
-    string/number/bool/None literals, negative numbers and flat list/tuple literals.
+    string/number/bool/None literals, negative numbers and flat list/tuple literals. The v3
+    spellings (``EQ``, ``AND``, ``=``, ``true`` ...) are accepted too.
 
     Raises:
         RuleSyntaxError: empty, too long, unparsable or using any other construct
@@ -857,7 +903,7 @@ def compile_expression(expression: str) -> CompiledExpression:
             f"Expression exceeds {_MAX_EXPRESSION_LENGTH} characters", expression=expression[:80]
         )
     try:
-        tree = ast.parse(expression.strip(), mode="eval")
+        tree = ast.parse(_normalise_syntax(expression.strip()).strip(), mode="eval")
     except SyntaxError as exc:
         raise RuleSyntaxError(
             f"Invalid expression syntax: {exc.msg}", expression=expression
@@ -931,14 +977,22 @@ def _candidate_variants(definition: WorkflowDefinition) -> list[VariantSpec]:
     return sorted(variants, key=lambda v: (v.selection_priority, v.variant_code))
 
 
+def _is_default_rule(selection_rule: str) -> bool:
+    """v3 fallback route: ``default (no earlier variant matched)``."""
+    return selection_rule.strip().lower().startswith("default")
+
+
 def determine_variant(definition: WorkflowDefinition, context: Mapping[str, Any]) -> str | None:
     """Resolve the ``variant_code`` for an instance.
 
     1. An explicit ``context["variant_code"]`` wins (validated against ``variants``).
-    2. Otherwise variants are tried in ``(selection_priority, variant_code)`` order; the
-       first whose ``selection_rule`` expression is true — or, without a rule, whose
-       ``variant_value`` matches the workflow's ``variant_variable`` — is selected.
-    3. ``None`` when the workflow has no variants or none matches.
+    2. Then the workflow's ``variant_variable`` when its value is a known ``variant_code``
+       (v3: ``project.approval_route = ROUTE_C``).
+    3. Otherwise variants are tried in ``(selection_priority, variant_code)`` order; the
+       first whose ``selection_rule`` expression is true (``default ...`` always matches)
+       — or, without a rule, whose ``variant_value`` matches the workflow's
+       ``variant_variable`` — is selected.
+    4. ``None`` when the workflow has no variants or none matches.
     """
     known = {v.variant_code for v in definition.variants}
     explicit = get_variable(context, VARIANT_CONTEXT_KEY)
@@ -954,9 +1008,15 @@ def determine_variant(definition: WorkflowDefinition, context: Mapping[str, Any]
         return code
 
     selector = definition.workflow.variant_variable
+    if selector:  # v3: the variant variable holds the variant_code itself
+        value = get_variable(context, selector)
+        if value is not MISSING and value is not None and str(value).strip() in known:
+            return str(value).strip()
     specs = _variable_specs(definition)
     for variant in _candidate_variants(definition):
-        if variant.selection_rule:
+        if variant.selection_rule and _is_default_rule(variant.selection_rule):
+            matched = True
+        elif variant.selection_rule:
             try:
                 matched = evaluate_expression(variant.selection_rule, context)
             except RuleSyntaxError as exc:
@@ -985,20 +1045,27 @@ def task_variant_for(
 def is_task_in_variant(
     definition: WorkflowDefinition, task_id: str, variant_code: str | None
 ) -> bool:
-    """Tasks are included unless a ``task_variants`` row for the variant says otherwise."""
+    """Whether ``task_id`` belongs to ``variant_code``.
+
+    A variant listed as a membership list (v3 ``VARIANT_FILTER``) includes only its
+    listed tasks; otherwise tasks are included unless a row excludes them.
+    """
+    if variant_code is None:
+        return True
     tv = task_variant_for(definition, task_id, variant_code)
-    return tv is None or tv.is_included
+    if tv is not None:
+        return tv.is_included
+    return not definition.variant_is_membership_list(variant_code)
 
 
 def filter_tasks_for_variant(
     definition: WorkflowDefinition, variant_code: str | None
 ) -> tuple[TaskSpec, ...]:
     """Ordered tasks included in ``variant_code`` (all tasks when ``None``)."""
-    overrides = definition.task_variant_overrides(variant_code) if variant_code else {}
     return tuple(
         t
         for t in definition.ordered_tasks()
-        if t.task_id not in overrides or overrides[t.task_id].is_included
+        if is_task_in_variant(definition, t.task_id, variant_code)
     )
 
 

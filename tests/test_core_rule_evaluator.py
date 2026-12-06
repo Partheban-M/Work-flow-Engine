@@ -985,7 +985,6 @@ class TestExpressions:
             "",
             "   ",
             "a ==",
-            "a = 1",
             "x" * 2001,
         ],
     )
@@ -1515,3 +1514,65 @@ class TestOutcomeRules:
     def test_unknown_task(self, newres: WorkflowDefinition) -> None:
         with pytest.raises(TaskNotFoundError):
             evaluate_outcome_rules(newres, "NR_T999", nr_ctx())
+
+
+# ======================================================================================
+# 9. v3 workbook syntax & variant semantics (regressions found against the real workbook)
+# ======================================================================================
+
+
+class TestV3WorkbookSyntax:
+    @pytest.mark.parametrize(
+        ("expression", "context", "expected"),
+        [
+            ('property_type EQ "PLOT"', {"property_type": "PLOT"}, True),
+            ('pour_element EQ "FOOTING"', {}, False),
+            ("self_cert_eligible = true", {"self_cert_eligible": True}, True),
+            (
+                "self_cert_eligible = false AND local_body_within_limits = true",
+                {"self_cert_eligible": False, "local_body_within_limits": True},
+                True,
+            ),
+            ("x GTE 5 OR NOT y", {"x": 1, "y": False}, True),
+            ('p NOT_IN ["A", "B"]', {"p": "C"}, True),
+            ('p IN ["A", "B"]', {"p": "A"}, True),
+            ("n NEQ null", {"n": 3}, True),
+            ("a = 1", {"a": 1}, True),  # v3: single "=" is equality, not assignment
+        ],
+    )
+    def test_v3_keywords(self, expression: str, context: dict[str, Any], expected: bool) -> None:
+        assert evaluate_expression(expression, context) is expected
+
+    def test_string_literals_untouched(self) -> None:
+        assert evaluate_expression('a == "x = y AND EQ"', {"a": "x = y AND EQ"}) is True
+        assert compile_expression('a EQ "AND"').source == 'a EQ "AND"'
+
+    def test_default_selection_rule_is_fallback(self, newres: WorkflowDefinition) -> None:
+        fallback = VariantSpec(
+            **NR,
+            variant_group="APPROVAL_ROUTE",
+            variant_code="V_FALLBACK",
+            variant_name="Fallback",
+            selection_rule="default (no earlier variant matched)",
+            selection_priority=99,
+        )
+        d = build_newres(variants=(*newres.variants, fallback))
+        assert determine_variant(d, nr_ctx(project={"approval_route": "ROUTE_B"})) == "V_ROUTE_B"
+        assert determine_variant(d, nr_ctx(project={"approval_route": "NONE"})) == "V_FALLBACK"
+
+    def test_variant_variable_holding_variant_code_wins(self, newres: WorkflowDefinition) -> None:
+        # v3 SET_VARIANT writes the code itself into workflows.variant_variable
+        assert determine_variant(newres, nr_ctx(project={"approval_route": "V_ROUTE_C"})) == (
+            "V_ROUTE_C"
+        )
+
+    def test_membership_rows_exclude_unlisted_tasks(self, purchase: WorkflowDefinition) -> None:
+        listed = TaskVariantSpec(**PU, variant_code="V_VILLA", task_id="PU_T001", is_included=True)
+        d = build_purchase(task_variants=(*purchase.task_variants, listed))
+        assert d.variant_is_membership_list("V_VILLA")
+        assert is_task_in_variant(d, "PU_T001", "V_VILLA")
+        assert not is_task_in_variant(d, "PU_T002", "V_VILLA")  # no row -> not a member
+        assert [t.task_id for t in filter_tasks_for_variant(d, "V_VILLA")] == ["PU_T001"]
+        # variants with only exclusion rows keep "included unless excluded"
+        assert not d.variant_is_membership_list("V_PLOT")
+        assert is_task_in_variant(d, "PU_T008", "V_PLOT")

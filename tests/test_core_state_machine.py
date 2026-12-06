@@ -1854,7 +1854,7 @@ class TestBlockingActionCodes:
 
 
 class TestCaseLevelActionCodes:
-    @pytest.mark.parametrize("code", ["CLOSE_INSTANCE", "CLOSE_WORKFLOW"])
+    @pytest.mark.parametrize("code", ["CLOSE_WORKFLOW"])
     def test_close_completes_case_and_cancels_open_tasks(self, code: str) -> None:
         f = _with_rules(_or("OR_CLOSE", "C01.08", "SOLD", action_code=code))
         r = f.do("COMPLETE", "C01.08", outcome_code="SOLD")
@@ -2075,3 +2075,82 @@ class TestDerivedHardStopId:
         with pytest.raises(HardStopViolationError) as exc:
             f.do("COMPLETE", "C01.03")
         assert exc.value.details["hard_stop_ids"] == ["HS-C01.03"]
+
+
+# ======================================================================================
+# v3 workbook regressions (FAILURE / EXCEPTION edges, prose gates, EX-C, CLOSE_INSTANCE)
+# ======================================================================================
+
+
+class TestV3DependencyTypes:
+    def _build(self) -> WorkflowDefinition:
+        deps = (
+            _d(NR, "C01.04", "C01.03", dependency_type="FAILURE"),
+            _d(NR, "C01.04", "C01.08", dependency_type="FAILURE"),
+            _d(NR, "C01.08", "C01.04", dependency_type="EXCEPTION"),
+        )
+        return build_newres(task_dependencies=(*NEWRES.task_dependencies, *deps))
+
+    def test_failure_edges_do_not_form_cycles(self) -> None:
+        # C01.04 <-FAILURE- C01.08 <-EXCEPTION- C01.04 is not a cycle: FAILURE never blocks
+        assert validate_definition(self._build()) == validate_dag(NEWRES)
+
+    def test_exception_edge_blocks_only_while_handler_open(self) -> None:
+        f = Flow(self._build(), nr_context())
+        assert f.st("C01.04") == (NA, "DORMANT")
+        assert "C01.04" not in f.blockers("C01.08")  # dormant handler: nothing open
+        f.do("COMPLETE", "C01.01", context_updates=SURVEY_OK)
+        f.do("START", "C01.03")
+        f.do("SUBMIT_FOR_APPROVAL", "C01.03")
+        f.do("FAIL", "C01.03", outcome_code="PLAN_REJECTED")
+        assert f.st("C01.04") == (NS, READY)
+        assert f.blockers("C01.08") == ("C01.04",)
+        assert f.st("C01.08") == (NS, LOCKED)
+        f.do("COMPLETE", "C01.04")
+        assert f.blockers("C01.08") == ()
+        assert f.st("C01.08") == (NS, READY)
+
+
+class TestV3HardStopGates:
+    @pytest.mark.parametrize("gate", ["Receipt", "Opinion = Clear", "EC 30 yrs (nil / cleared)"])
+    def test_prose_gate_condition_is_descriptive(self, gate: str) -> None:
+        stop = HardStopSpec(**NR, task_id="C01.08", gate_condition=gate)
+        f = Flow(build_newres(hard_stops=(*NEWRES.hard_stops, stop)), nr_context())
+        f.do("COMPLETE", "C01.08")
+        assert f.st("C01.08") == (DONE, "COMPLETED")
+
+    def test_declared_variable_gate_still_enforced(self) -> None:
+        stop = HardStopSpec(**NR, task_id="C01.08", gate_condition="docs.plan_sanctioned = true")
+        f = Flow(build_newres(hard_stops=(*NEWRES.hard_stops, stop)), nr_context())
+        with pytest.raises(HardStopViolationError):
+            f.do("COMPLETE", "C01.08")
+
+
+class TestV3ExceptionAndCloseActions:
+    def test_change_request_token_holds_task_and_requests_approval(self) -> None:
+        f = _with_exception(
+            exception_type_id="EX-C", outcome_code="CHANGE_REQUESTED", action="CHANGE_REQUEST"
+        )
+        f.do("START", "C01.08")
+        r = f.do("REPORT_ISSUE", "C01.08", outcome_code="CHANGE_REQUESTED")
+        assert f.st("C01.08") == (BL, "BLOCKED:CHANGE_REQUESTED")
+        (ext,) = r.external_actions
+        assert ext.action_code is ActionCode.CHANGE_REQUEST
+        f.do("RESOLVE_EXCEPTION", "C01.08")
+        assert f.st("C01.08") == (IP, "RESUMED")
+
+    def test_close_instance_closes_task_instance_not_case(self) -> None:
+        f = _with_rules(
+            _or("OR_CLOSE", "C01.08", "LOT_OK", action_code="CLOSE_INSTANCE"),
+            _or(
+                "OR_CLOSE_T",
+                "C01.08",
+                "LOT_OK",
+                action_code="CLOSE_INSTANCE",
+                target_task_id="C01.02",
+            ),
+        )
+        f.do("COMPLETE", "C01.08", outcome_code="LOT_OK")
+        assert f.case is InstanceStatus.ACTIVE
+        assert f.st("C01.08") == (DONE, "COMPLETED")
+        assert f.st("C01.02") == (DONE, "CLOSE_INSTANCE:OR_CLOSE_T")
