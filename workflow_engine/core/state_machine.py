@@ -1798,22 +1798,34 @@ def _activate_handler(s: _Session, te: TaskExceptionSpec, state: TaskInstanceSta
             _activate(s, handler, f"HANDLER_FOR:{state.task_id}")
 
 
+def _unfinished_handler(s: _Session, state: TaskInstanceState) -> str | None:
+    """Handler task ``state`` still waits on (some instance not yet satisfied), else None.
+
+    Single source for both :func:`_do_resolve` and :func:`allowed_actions`, so the UI is
+    never offered a RESOLVE_EXCEPTION the engine would refuse.
+    """
+    handler_id = _pending_handler_id(s, state)
+    # a task named as its own handler has no separate handler task to wait for: waiting
+    # for itself could never end (41 task_exceptions rows of WF_TN_NEWRES are written so)
+    if not handler_id or handler_id == state.task_id:
+        return None
+    if any(not s.satisfies(h) for h in s.instances_of(handler_id)):
+        return handler_id
+    return None
+
+
 def _do_resolve(s: _Session, state: TaskInstanceState, request: ActionRequest) -> None:
     _require_status(state, request, (TaskStatus.REMEDIATING, TaskStatus.BLOCKED))
     note = request.note or "EXCEPTION_RESOLVED"
     te = _open_exception(s, state)
-    handler_id = _pending_handler_id(s, state)
-    # a task named as its own handler has no separate handler task to wait for: waiting
-    # for itself could never end (41 task_exceptions rows of WF_TN_NEWRES are written so)
-    if handler_id and handler_id != state.task_id:
-        pending = [h for h in s.instances_of(handler_id) if not s.satisfies(h)]
-        if pending:
-            raise _invalid(
-                state,
-                request,
-                f"Handler task {handler_id} must be completed before resolving",
-                handler_task_id=handler_id,
-            )
+    handler_id = _unfinished_handler(s, state)
+    if handler_id:
+        raise _invalid(
+            state,
+            request,
+            f"Handler task {handler_id} must be completed before resolving",
+            handler_task_id=handler_id,
+        )
     _lift(s, state, te, note)
 
 
@@ -1944,9 +1956,16 @@ def allowed_actions(
     definition: WorkflowDefinition,
     instance_state: WorkflowInstanceState,
     task_state: TaskInstanceState,
+    task_states: Sequence[TaskInstanceState] | None = None,
 ) -> tuple[TaskAction, ...]:
     """Actions a UI may offer for ``task_state`` (final checks still happen in
-    :func:`apply_action`, e.g. hard-stop gates and waiver approvals)."""
+    :func:`apply_action`, e.g. hard-stop gates and waiver approvals).
+
+    Pass the case's full ``task_states`` (as :func:`project_todo_list` does) so that
+    RESOLVE_EXCEPTION is only offered once the exception's handler task is finished (or
+    when there is no handler). Without it the handler cannot be inspected and
+    RESOLVE_EXCEPTION is offered for every REMEDIATING / BLOCKED task, as before.
+    """
     if instance_state.current_status is not InstanceStatus.ACTIVE:
         return ()
     if (
@@ -1980,7 +1999,11 @@ def allowed_actions(
             if has_exceptions:
                 out.append(TaskAction.FAIL)
         case TaskStatus.REMEDIATING | TaskStatus.BLOCKED:
-            out.append(TaskAction.RESOLVE_EXCEPTION)
+            if task_states is None or not _unfinished_handler(
+                _Session(definition, instance_state, task_states, instance_state.updated_at, str),
+                task_state,
+            ):
+                out.append(TaskAction.RESOLVE_EXCEPTION)
     locked = task_state.status is TaskStatus.NOT_STARTED and task_state.status_reason != READY
     if task_state.status in (TaskStatus.NOT_STARTED, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED):
         if can_skip and not locked:

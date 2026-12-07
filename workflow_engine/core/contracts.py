@@ -1513,6 +1513,8 @@ class DashboardMetrics(FrozenModel):
 
     instance_id: Id
     as_of: UtcDatetime
+    #: case status, so a UI can show CANCELLED separately from progress
+    instance_status: InstanceStatus = InstanceStatus.ACTIVE
     # progress
     overall_percent_complete: Percent
     total_tasks: int = Field(ge=0)

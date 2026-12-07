@@ -1116,6 +1116,62 @@ class TestExceptions:
         flow.do("COMPLETE", "C01.03", context_updates={"docs": {"plan_sanctioned": True}})
         assert flow.st("C01.06") == (NS, READY)
 
+    # -- D1-2: RESOLVE_EXCEPTION is offered only when it can succeed -------------------
+
+    def test_resolve_not_offered_while_handler_unfinished(self, flow: Flow) -> None:
+        self._plan_pending(flow)
+        flow.do("FAIL", "C01.03", outcome_code="PLAN_REJECTED")  # handler C01.04
+        plan = flow.t("C01.03")
+        actions = allowed_actions(flow.d, flow.r.instance_state, plan, flow.tasks)
+        assert TaskAction.RESOLVE_EXCEPTION not in actions
+        with pytest.raises(InvalidTransitionError, match="Handler task C01.04"):
+            flow.do("RESOLVE_EXCEPTION", "C01.03")  # the engine agrees
+        flow.do("START", "C01.04")  # handler in progress: still not offered
+        plan = flow.t("C01.03")
+        assert TaskAction.RESOLVE_EXCEPTION not in allowed_actions(
+            flow.d, flow.r.instance_state, plan, flow.tasks
+        )
+
+    def test_resolve_offered_once_handler_completed(self, flow: Flow) -> None:
+        # MISSING_DOCS escalates with a handler that is completed out of band: build that
+        # state by finishing C01.04 while C01.03 is still REMEDIATING on PLAN_REJECTED
+        self._plan_pending(flow)
+        flow.do("FAIL", "C01.03", outcome_code="PLAN_REJECTED")
+        handler_done = [
+            t.model_copy(update={"status": TaskStatus.COMPLETED, "status_reason": "COMPLETED"})
+            if t.task_id == "C01.04"
+            else t
+            for t in flow.tasks
+        ]
+        plan = flow.t("C01.03")
+        assert plan.status is TaskStatus.REMEDIATING
+        actions = allowed_actions(flow.d, flow.r.instance_state, plan, handler_done)
+        assert TaskAction.RESOLVE_EXCEPTION in actions
+        result = apply_action(
+            flow.d,
+            flow.r.instance_state,
+            handler_done,
+            ActionRequest(action="RESOLVE_EXCEPTION", task_id="C01.03"),
+            flow.clock,
+        )
+        assert result.task("C01.03").status is TaskStatus.IN_PROGRESS
+
+    def test_resolve_offered_when_no_handler(self, flow: Flow) -> None:
+        self._plan_pending(flow)
+        flow.do("FAIL", "C01.03", outcome_code="MISSING_DOCS")  # no handler task
+        plan = flow.t("C01.03")
+        assert TaskAction.RESOLVE_EXCEPTION in allowed_actions(
+            flow.d, flow.r.instance_state, plan, flow.tasks
+        )
+        flow.do("RESOLVE_EXCEPTION", "C01.03")
+        assert flow.st("C01.03") == (IP, "RESUMED")
+
+    def test_resolve_without_task_states_keeps_old_signature(self, flow: Flow) -> None:
+        self._plan_pending(flow)
+        flow.do("FAIL", "C01.03", outcome_code="PLAN_REJECTED")
+        plan = flow.t("C01.03")
+        assert TaskAction.RESOLVE_EXCEPTION in allowed_actions(flow.d, flow.r.instance_state, plan)
+
     def test_ex_f_handler_reused_creates_new_version(self, flow: Flow) -> None:
         self._plan_pending(flow)
         flow.do("FAIL", "C01.03", outcome_code="PLAN_REJECTED")

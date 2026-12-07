@@ -18,6 +18,9 @@ Conventions
 * ``remaining_days`` is the serial sum of the durations of applicable, not-yet-closed
   tasks (in-progress tasks count in full) - a conservative estimate, not a critical path.
 * A phase / case with no applicable tasks is reported as 100 % complete (nothing left).
+* A **cancelled case** is not "complete": tasks cancelled with the case count as not done,
+  so its percentages show how far the journey got before it was cancelled.
+  ``DashboardMetrics.instance_status`` carries the case status for the UI.
 * Money spent is real money: ledger entries (or ``actual_spent``) of NOT_APPLICABLE tasks
   still count towards ``total_spent`` and the phase's ``actual_spent``.
 * Task identifiers in the SLA lists are ``task_id`` for single tasks and
@@ -280,12 +283,23 @@ def _status_breakdown(rows: Iterable[_Row]) -> dict[str, int]:
     return counts
 
 
+def _progress_base(rows: Sequence[_Row], applicable: Sequence[_Row], case_cancelled: bool) -> int:
+    """Denominator for a progress percentage: the applicable tasks, plus (for a cancelled
+    case) the tasks cancelled with it, which are unfinished work rather than "nothing
+    left to do"."""
+    if not case_cancelled:
+        return len(applicable)
+    return len(applicable) + sum(1 for r in rows if r.state.status is TaskStatus.CANCELLED)
+
+
 def _phase_metrics(
     definition: WorkflowDefinition,
     rows_by_phase: dict[str, list[_Row]],
     spent_by_task: dict[str, Decimal],
     overdue: Iterable[str],
     at_risk: Iterable[str],
+    *,
+    case_cancelled: bool = False,
 ) -> tuple[PhaseMetrics, ...]:
     """One :class:`PhaseMetrics` per definition phase, ordered by ``sequence_no``."""
     overdue_set, at_risk_set = set(overdue), set(at_risk)
@@ -295,6 +309,7 @@ def _phase_metrics(
         labels = [_label(r.state) for r in rows]
         applicable = [r for r in rows if r.applicable]
         closed = sum(1 for r in applicable if r.closed)
+        progress_base = _progress_base(rows, applicable, case_cancelled)
         estimated_cost = sum((r.state.estimated_cost for r in applicable), _ZERO)
         task_ids = {r.state.task_id for r in rows} | {
             t.task_id for t in definition.tasks_in_phase(phase.phase_id)
@@ -308,7 +323,7 @@ def _phase_metrics(
                 total_tasks=len(rows),
                 applicable_tasks=len(applicable),
                 closed_tasks=closed,
-                percent_complete=percent(closed, len(applicable)),
+                percent_complete=percent(closed, progress_base),
                 **_status_breakdown(rows),
                 estimated_days=_q(sum((r.duration for r in applicable), _ZERO)),
                 remaining_estimated_days=_q(
@@ -399,13 +414,17 @@ def calculate_dashboard_metrics(
     rows_by_phase: dict[str, list[_Row]] = defaultdict(list)
     for row in rows:
         rows_by_phase[row.spec.phase_id].append(row)
-    phases = _phase_metrics(definition, rows_by_phase, spent_by_task, overdue, at_risk)
+    case_cancelled = case_status is InstanceStatus.CANCELLED
+    phases = _phase_metrics(
+        definition, rows_by_phase, spent_by_task, overdue, at_risk, case_cancelled=case_cancelled
+    )
 
     status_counter = Counter(r.state.status for r in rows)
     return DashboardMetrics(
         instance_id=instance_state.instance_id,
         as_of=now,
-        overall_percent_complete=percent(closed, len(applicable)),
+        instance_status=case_status,
+        overall_percent_complete=percent(closed, _progress_base(rows, applicable, case_cancelled)),
         total_tasks=len(rows),
         applicable_tasks=len(applicable),
         closed_tasks=closed,
