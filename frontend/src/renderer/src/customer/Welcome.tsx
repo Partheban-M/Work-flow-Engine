@@ -1,0 +1,53 @@
+import type { ReactNode } from 'react'
+import { lt, t } from '@shared/strings'
+import { projectOf } from '@shared/engine/selectors'
+import { useStore } from '../store'
+import { Icon } from '@ui/icons'
+import { Avatar } from '@ui/people'
+
+/** No login in the demo: pick your face. Family members and friends are listed under the customer they help. */
+export function Welcome({ onPick, onNew }: { onPick: (customerId: string, memberId: string | null) => void; onNew: () => void }): ReactNode {
+  const { data } = useStore()
+  if (!data) return null
+  return (
+    <div className="screen" style={{ height: '100%' }}>
+      <div className="page center-page">
+        <div className="brand">INIHOME</div>
+        <div className="stack tight">
+          <h1 className="display">{t('customer.welcome.title')}</h1>
+          <p className="small">{t('customer.welcome.hint')}</p>
+        </div>
+        {data.customers.map((c) => {
+          const project = projectOf(data, c.id)
+          const journey = project && data.journeys.find((j) => j.id === project.journey_id)
+          return (
+            <div key={c.id} className="list">
+              <button className="item" onClick={() => onPick(c.id, null)}>
+                <Avatar id={c.id} name={c.name} role="customer" size={52} />
+                <span className="grow">
+                  <span className="item-title" style={{ display: 'block' }}>{c.name}</span>
+                  <span className="small">{lt(journey?.title)}</span>
+                </span>
+                <Icon name="next" />
+              </button>
+              {c.family.map((m) => (
+                <button key={m.id} className="item" onClick={() => onPick(c.id, m.id)}>
+                  <Avatar id={m.id} name={m.name} role="family" size={52} />
+                  <span className="grow">
+                    <span className="item-title" style={{ display: 'block' }}>{m.name}</span>
+                    <span className="small">{t('customer.welcome.helps', { relation: m.relation, name: c.name.split(' ')[0] })}</span>
+                  </span>
+                  <Icon name="next" />
+                </button>
+              ))}
+            </div>
+          )
+        })}
+        <button className="btn primary block" onClick={onNew}>
+          <Icon name="plus" />
+          {t('customer.welcome.new')}
+        </button>
+      </div>
+    </div>
+  )
+}
