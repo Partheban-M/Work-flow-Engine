@@ -195,39 +195,39 @@ class TestWaiverApprovals:
 
 # ------------------------------------------------------------- D2-4: per-instance expenses
 
-# C08.01 "Material delivery" repeats PER_DELIVERY: delivery_1, delivery_2
+# C07.07 repeats PER_FLOOR: num_floors=2 gives floor_1, floor_2
 
 
 class TestExpensesPerInstance:
     def test_repeated_instances_keep_separate_expenses(self, client):
         _create(client, context={"num_floors": 2})
-        for key, amount in (("delivery_1", "1000"), ("delivery_2", "250")):
+        for key, amount in (("floor_1", "1000"), ("floor_2", "250")):
             r = client.post(
                 "/instances/I1/expenses",
-                json={"task_id": "C08.01", "instance_key": key, "amount": amount},
+                json={"task_id": "C07.07", "instance_key": key, "amount": amount},
             )
             assert r.status_code == 201, r.text
             assert r.json()["instance_key"] == key
 
         listed = client.get("/instances/I1/expenses").json()
         assert [(e["instance_key"], e["amount"]) for e in listed] == [
-            ("delivery_1", "1000.00"),
-            ("delivery_2", "250.00"),
+            ("floor_1", "1000.00"),
+            ("floor_2", "250.00"),
         ]
         todo = client.get("/instances/I1/todo").json()
         items = [i for group in todo.values() if isinstance(group, list) for i in group]
-        spent = {i["instance_key"]: i["actual_spent"] for i in items if i["task_id"] == "C08.01"}
-        assert spent == {"delivery_1": "1000.00", "delivery_2": "250.00"}
+        spent = {i["instance_key"]: i["actual_spent"] for i in items if i["task_id"] == "C07.07"}
+        assert spent == {"floor_1": "1000.00", "floor_2": "250.00"}
         assert client.get("/instances/I1/dashboard").json()["total_spent"] == "1250.00"
 
     def test_repeated_task_needs_instance_key(self, client):
         _create(client, context={"num_floors": 2})
-        r = client.post("/instances/I1/expenses", json={"task_id": "C08.01", "amount": "1"})
+        r = client.post("/instances/I1/expenses", json={"task_id": "C07.07", "amount": "1"})
         assert r.status_code == 422
         assert r.json()["code"] == "INSTANCE_KEY_REQUIRED"
         r = client.post(
             "/instances/I1/expenses",
-            json={"task_id": "C08.01", "instance_key": "delivery_9", "amount": "1"},
+            json={"task_id": "C07.07", "instance_key": "floor_9", "amount": "1"},
         )
         assert r.status_code == 404
         assert client.get("/instances/I1/expenses").json() == []
@@ -258,12 +258,12 @@ class TestExpensesPerInstance:
             c.execute(
                 text(
                     "INSERT INTO expenses (expense_id, instance_id, task_id, amount, "
-                    "recorded_at) VALUES ('E0', 'I1', 'C08.01', 7, '2026-12-01 00:00:00')"
+                    "recorded_at) VALUES ('E0', 'I1', 'C07.07', 7, '2026-12-01 00:00:00')"
                 )
             )
         items = client.get("/instances/I1/todo").json()
         flat = [i for g in items.values() if isinstance(g, list) for i in g]
-        spent = {i["instance_key"]: i["actual_spent"] for i in flat if i["task_id"] == "C08.01"}
-        assert spent["delivery_1"] == "7.00"  # legacy spend shown on the first instance
-        assert Decimal(spent["delivery_2"]) == 0
+        spent = {i["instance_key"]: i["actual_spent"] for i in flat if i["task_id"] == "C07.07"}
+        assert spent["floor_1"] == "7.00"  # legacy spend shown on the first instance
+        assert Decimal(spent["floor_2"]) == 0
         engine.dispose()
