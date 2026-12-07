@@ -157,6 +157,7 @@ __all__ = [
     "READY",
     "LOCKED",
     "DORMANT",
+    "AWAITING_TRIGGER",
     "validate_dag",
     "validate_definition",
     "initialize_workflow",
@@ -170,6 +171,8 @@ __all__ = [
 READY: Final = "READY"
 LOCKED: Final = "LOCKED"
 DORMANT: Final = "DORMANT"
+#: NOT_STARTED, and not available yet: the event that starts the task has not happened
+AWAITING_TRIGGER: Final = "AWAITING_TRIGGER"
 
 _EX_FIX: Final = "EX-F"
 _EX_REDO: Final = "EX-R"
@@ -749,9 +752,86 @@ def get_blocking_task_ids(
     return tuple(_blockers(s, s.get(task_id, instance_key)))
 
 
+def _gating_dependencies(definition: WorkflowDefinition, task_id: str) -> bool:
+    """Whether ``task_id`` waits for another task to be completed or approved."""
+    return any(
+        (dep.dependency_type or "COMPLETION").strip().upper() not in ("EXCEPTION", "FAILURE")
+        for dep in definition.dependencies_of(task_id)
+    )
+
+
+def _activators(definition: WorkflowDefinition, task_id: str) -> bool:
+    """Whether an ACTIVATE outcome rule of another task targets ``task_id``."""
+    return any(
+        rule.action_code is ActionCode.ACTIVATE
+        and rule.target_task_id == task_id
+        and rule.task_id != task_id
+        for rule in definition.outcome_rules
+    )
+
+
+def _trigger_sources(definition: WorkflowDefinition, task_id: str) -> frozenset[str]:
+    return frozenset(t.source_task_id for t in definition.triggers_for(task_id) if t.source_task_id)
+
+
+def _awaits_trigger(definition: WorkflowDefinition, task_id: str) -> bool:
+    """Whether ``task_id`` starts out unavailable because an event has to start it.
+
+    The ``task_triggers`` sheet says which tasks are started by an event (a delivery, a
+    pour, a payment milestone falling due). The engine receives no such events. A
+    trigger-driven task that waits for no other task would therefore be READY the moment
+    the case is created: "Stage QC & milestone release" (C08.09) could be completed, and
+    RELEASE_PAYMENT_MILESTONE emitted, on day 0. Such a task is held as AWAITING_TRIGGER
+    until the earliest point the workbook itself allows (see :func:`_trigger_released`).
+
+    Tasks with completion / approval dependencies are left to those dependencies, and
+    remediation handlers stay dormant as before.
+    """
+    spec = definition.get_task(task_id)
+    if spec.is_remediation or not definition.triggers_for(task_id):
+        return False
+    if _gating_dependencies(definition, task_id):
+        return False
+    return _activators(definition, task_id) or bool(_trigger_sources(definition, task_id))
+
+
+#: statuses of a task on which work has begun (so an event "from" it can exist)
+_BEGUN: Final = frozenset(
+    {
+        TaskStatus.IN_PROGRESS,
+        TaskStatus.PENDING_APPROVAL,
+        TaskStatus.COMPLETED,
+        TaskStatus.WAIVED,
+        TaskStatus.BLOCKED,
+        TaskStatus.REMEDIATING,
+    }
+)
+
+
+def _trigger_released(s: _Session, state: TaskInstanceState) -> bool:
+    """Whether a task held as AWAITING_TRIGGER may now be judged by its dependencies.
+
+    * An ACTIVATE outcome rule targets the task (C08.04 PASS -> C08.09): only that rule
+      releases it (:func:`_activate`), never this check.
+    * Otherwise: once a source task of one of its triggers has been started. This is the
+      earliest moment the event can exist (concrete cannot be sampled before a pour
+      starts); it is a lower bound, not the event itself. What exactly raises each
+      event is a dataset-owner decision.
+    """
+    if _activators(s.d, state.task_id):
+        return False
+    return any(
+        source.status in _BEGUN
+        for source_id in _trigger_sources(s.d, state.task_id)
+        for source in s.instances_of(source_id)
+    )
+
+
 def _recompute_readiness(s: _Session, *, emit: bool = True) -> None:
     for state in list(s.tasks.values()):
         if state.status is not TaskStatus.NOT_STARTED:
+            continue
+        if state.status_reason == AWAITING_TRIGGER and not _trigger_released(s, state):
             continue
         spec = s.spec(state.task_id)
         reason = READY if spec.is_remediation or not _blockers(s, state) else LOCKED
@@ -931,7 +1011,9 @@ def initialize_workflow(
                     definition, task.task_id, ctx, variant_code=variant
                 )
                 if res.is_applicable:
-                    status, reason = TaskStatus.NOT_STARTED, LOCKED
+                    status = TaskStatus.NOT_STARTED
+                    held = _awaits_trigger(definition, task.task_id)
+                    reason = AWAITING_TRIGGER if held else LOCKED
                 else:
                     status = res.resulting_status or TaskStatus.NOT_APPLICABLE
                     reason = _na_reason(res.failed_rule_group_ids)
@@ -974,8 +1056,8 @@ def _gate_context(s: _Session, state: TaskInstanceState, request: ActionRequest)
 
 
 def _waiver_granted(s: _Session, hs: HardStopSpec, approvals: Sequence[str]) -> bool:
-    roles = s.d.waiver_roles_for(hs.task_id)
-    return bool(set(approvals) & roles) if roles else bool(approvals)
+    # the rule itself (ALL_REQUIRED or one role) lives in the definition, in one place
+    return not s.d.waiver_roles_missing(hs.task_id, approvals)
 
 
 def _is_gate_expression(definition: WorkflowDefinition, gate_condition: str | None) -> bool:
@@ -1097,6 +1179,10 @@ def _activate(s: _Session, state: TaskInstanceState, note: str) -> None:
     """
     key = (state.task_id, state.instance_key)
     s.protected.add(key)
+    if state.status is TaskStatus.NOT_STARTED and state.status_reason == AWAITING_TRIGGER:
+        # the workbook's ACTIVATE rule is the trigger: from here on dependencies decide
+        s.update(state, note=note, status_reason=LOCKED)
+        return
     if state.status not in (TaskStatus.NOT_APPLICABLE, TaskStatus.COMPLETED, TaskStatus.WAIVED):
         return
     rerun = state.status in (TaskStatus.COMPLETED, TaskStatus.WAIVED)
@@ -1829,6 +1915,15 @@ def apply_action(
             current_status=state.status.value,
             action=action.action.value,
         )
+    if state.status is TaskStatus.NOT_STARTED and state.status_reason == AWAITING_TRIGGER:
+        raise InvalidTransitionError(
+            f"{action.action.value} not allowed: task {state.task_id} is waiting for the "
+            "event that starts it",
+            code="AWAITING_TRIGGER",
+            task_id=state.task_id,
+            current_status=state.status.value,
+            action=action.action.value,
+        )
 
     _HANDLERS[action.action](s, state, action)
 
@@ -1854,6 +1949,11 @@ def allowed_actions(
     :func:`apply_action`, e.g. hard-stop gates and waiver approvals)."""
     if instance_state.current_status is not InstanceStatus.ACTIVE:
         return ()
+    if (
+        task_state.status is TaskStatus.NOT_STARTED
+        and task_state.status_reason == AWAITING_TRIGGER
+    ):
+        return ()  # nothing can be done to a task whose starting event has not happened
     spec = definition.get_task(task_state.task_id)
     policy = _effective_skip_policy(definition, spec, instance_state.variant_code)
     can_skip = policy is not SkipPolicy.NOT_ALLOWED and not any(

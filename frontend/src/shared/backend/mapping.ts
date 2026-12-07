@@ -320,7 +320,8 @@ export function errorFor(error: unknown, write: boolean): UiError {
     case 'not_found':
       return uiError('backend_not_found', { detail })
     case 'conflict':
-      return error.code === 'CONCURRENT_MODIFICATION' || error.code === 'VERSION_CONFLICT' ? uiError('backend_concurrent') : uiError('backend_conflict', { detail })
+      // DATABASE_BUSY: the service's database was locked for a moment; the same advice applies (try again)
+      return error.code === 'CONCURRENT_MODIFICATION' || error.code === 'VERSION_CONFLICT' || error.code === 'DATABASE_BUSY' ? uiError('backend_concurrent') : uiError('backend_conflict', { detail })
     case 'validation':
       return uiError('backend_validation', { detail })
     case 'forbidden':

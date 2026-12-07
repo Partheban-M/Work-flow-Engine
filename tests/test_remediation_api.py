@@ -277,13 +277,14 @@ def test_expense_on_an_unknown_unit_is_not_found(client):
     _assert_error(r, 404, "TASK_NOT_FOUND")
 
 
-def test_expense_on_a_repeated_task_without_a_unit_is_still_accepted(client):
-    """The Customer App sends no instance_key; that request keeps working and the spend
-    is shown on the first unit, as before."""
+def test_expense_on_a_repeated_task_without_a_unit_is_refused(client):
+    """Replaces the earlier rule (accepted and shown on the first unit): the final audit
+    requires the unit, so money of different floors is never mixed. The Customer App now
+    sends it. See tests/test_final_audit.py for the full behaviour."""
     _create(client, context={"num_floors": 2})
     r = client.post("/instances/I1/expenses", json={"task_id": "C07.07", "amount": "7.00"})
-    assert r.status_code == 201 and r.json()["instance_key"] is None
-    assert _spent_per_unit(client, "C07.07") == {"floor_1": "7.00", "floor_2": "0.00"}
+    _assert_error(r, 422, "INSTANCE_KEY_REQUIRED")
+    assert _spent_per_unit(client, "C07.07") == {"floor_1": "0.00", "floor_2": "0.00"}
 
 
 # ====================================================================== M8: errors

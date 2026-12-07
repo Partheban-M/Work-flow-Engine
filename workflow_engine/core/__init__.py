@@ -135,6 +135,7 @@ from .rule_evaluator import (
     validate_and_coerce_context,
 )
 from .state_machine import (
+    AWAITING_TRIGGER,
     DORMANT,
     LOCKED,
     READY,
@@ -259,6 +260,7 @@ __all__ = [
     "ActionRequest",
     "READY",
     "LOCKED",
+    "AWAITING_TRIGGER",
     "DORMANT",
     "validate_dag",
     "validate_definition",

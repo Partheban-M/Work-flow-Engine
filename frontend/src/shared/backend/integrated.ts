@@ -291,7 +291,9 @@ export class IntegratedBackend {
           // the service would accept an expense on any task; the Customer app records only on the customer's own
           if (task.actor_role !== 'customer') throw new EngineError('expense_not_yours')
           const description = action.description?.trim()
-          await this.client.addExpense(action.project_id, { task_id: task.backend!.task_id, amount, ...(description ? { description: description.slice(0, 500) } : {}) })
+          // a repeated task (one per floor, pour ...) has one task per unit here: the expense names its unit
+          const unit = task.backend!.instance_key
+          await this.client.addExpense(action.project_id, { task_id: task.backend!.task_id, amount, ...(unit ? { instance_key: unit } : {}), ...(description ? { description: description.slice(0, 500) } : {}) })
           return { ok: true }
         }
 

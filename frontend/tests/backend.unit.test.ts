@@ -130,6 +130,9 @@ describe('mapping', () => {
     }
     expect(errorFor(new BackendError('conflict', 'x', 409, 'CONCURRENT_MODIFICATION'), true).code).toBe('backend_concurrent')
     expect(errorFor(new BackendError('conflict', 'x', 409, 'VERSION_CONFLICT'), true).code).toBe('backend_concurrent')
+    expect(errorFor(new BackendError('conflict', 'x', 409, 'DATABASE_BUSY'), true).code).toBe('backend_concurrent')
+    // a task that waits for its starting event is a conflict with a readable reason, not a retry
+    expect(errorFor(new BackendError('conflict', 'waiting for the event', 409, 'AWAITING_TRIGGER'), true).code).toBe('backend_conflict')
     expect(errorFor(new BackendError('network', 'x'), true).next_step).toContain('Nothing was changed')
   })
 })

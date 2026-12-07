@@ -1201,6 +1201,25 @@ class WorkflowDefinition(FrozenModel):
         """Roles allowed to waive the WAIVER_ONLY hard stop(s) gated by ``task_id``."""
         return frozenset(w.role_id for w in self.hard_stop_waiver_roles if w.task_id == task_id)
 
+    def waiver_roles_missing(self, task_id: str, approvals: Iterable[str]) -> frozenset[str]:
+        """Waiver roles of ``task_id`` still needed after ``approvals`` (empty: granted).
+
+        The one definition of "is this waiver approved", for every layer.
+        ``hard_stop_waiver_roles.approval_mode = ALL_REQUIRED``: every listed role must
+        have approved. Any other mode (or none): one listed role is enough. Approvals by
+        roles that are not listed never count. A gate with no listed role needs any one
+        approval (reported as ``{"*"}`` while there is none).
+        """
+        rows = [w for w in self.hard_stop_waiver_roles if w.task_id == task_id]
+        given = {str(a).strip() for a in approvals if str(a).strip()}
+        if not rows:
+            return frozenset() if given else frozenset({"*"})
+        roles = frozenset(w.role_id for w in rows)
+        all_required = any((w.approval_mode or "").strip().upper() == "ALL_REQUIRED" for w in rows)
+        if all_required:
+            return roles - given
+        return frozenset() if roles & given else roles
+
     def exceptions_for(self, task_id: str) -> tuple[TaskExceptionSpec, ...]:
         return tuple(e for e in self.task_exceptions if e.task_id == task_id)
 

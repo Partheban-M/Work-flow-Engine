@@ -24,6 +24,7 @@ from workflow_engine.core import (
     TaskStatus,
     TodoList,
     TransitionResult,
+    VariableValidationError,
     WorkflowDefinition,
     WorkflowInstanceState,
     apply_action,
@@ -320,6 +321,20 @@ class WorkflowService:
                 action="ADD_EXPENSE",
             )
         units = [t for t in tasks if t.task_id == task_id]
+        if instance_key is None:
+            # A repeated task has one unit per floor / pour / ...: the expense must say
+            # which one, or the money of different units would be mixed. With a single
+            # unit there is nothing to choose, and the entry is recorded on that unit.
+            keys = [t.instance_key for t in units if t.instance_key is not None]
+            if len(keys) > 1:
+                raise VariableValidationError(
+                    f"Task {task_id} is repeated ({len(keys)} units): instance_key is required",
+                    variable="instance_key",
+                    allowed_values=keys,
+                    code="INSTANCE_KEY_REQUIRED",
+                )
+            if len(keys) == 1:
+                instance_key = keys[0]
         if instance_key is not None:
             units = [t for t in units if t.instance_key == instance_key]
             if not units:

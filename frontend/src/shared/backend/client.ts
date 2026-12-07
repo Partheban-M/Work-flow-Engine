@@ -340,7 +340,7 @@ export class BackendClient {
     return this.once('POST', `/instances/${this.id(instanceId)}/actions`, body)
   }
 
-  addExpense(instanceId: string, body: { task_id: string; amount: string; description?: string }): Promise<unknown> {
+  addExpense(instanceId: string, body: { task_id: string; amount: string; instance_key?: string; description?: string }): Promise<unknown> {
     return this.once('POST', `/instances/${this.id(instanceId)}/expenses`, body)
   }
 }
