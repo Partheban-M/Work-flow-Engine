@@ -100,6 +100,8 @@ export function allItems(todo: TodoList): TodoItem[] {
 export function dashboardFor(d: Dashboard): BackendDashboard {
   return {
     as_of: d.as_of,
+    instance_status: d.instance_status,
+    cancelled_tasks: d.cancelled_tasks,
     percent_complete: d.overall_percent_complete,
     applicable_tasks: d.applicable_tasks,
     closed_tasks: d.closed_tasks,
@@ -117,6 +119,15 @@ export function dashboardFor(d: Dashboard): BackendDashboard {
     remaining_balance: d.remaining_balance,
     is_over_budget: d.is_over_budget
   }
+}
+
+/**
+ * The progress line of a journey. A cancelled journey is not a finished one: the tasks
+ * cancelled with it stay in the total, so it reads "1 of 41", never "1 of 1".
+ */
+export function progressOf(d: BackendDashboard): { cancelled: boolean; counts: { done: number; total: number; percent: number } } {
+  const cancelled = d.instance_status === 'CANCELLED'
+  return { cancelled, counts: { done: d.closed_tasks, total: d.applicable_tasks + (cancelled ? d.cancelled_tasks : 0), percent: Number(d.percent_complete) } }
 }
 
 export interface InstanceBundle {

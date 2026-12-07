@@ -270,6 +270,10 @@ export interface BackendTaskInfo {
 /** Progress, time and money of one journey, as calculated by the workflow service. */
 export interface BackendDashboard {
   as_of: string
+  /** case status as the service reports it, for example ACTIVE or CANCELLED */
+  instance_status: string
+  /** tasks cancelled with the case: unfinished work, not work that was done */
+  cancelled_tasks: number
   percent_complete: string
   applicable_tasks: number
   closed_tasks: number

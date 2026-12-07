@@ -625,6 +625,9 @@ export const en = {
     summary: {
       title: 'Progress and money',
       progress: '{done} of {total} tasks closed ({percent}%)',
+      cancelled: 'Cancelled',
+      progress_cancelled: 'This journey was cancelled. {done} of {total} tasks were closed before that ({percent}%).',
+      cancelled_next: 'Nothing more can be done on it here. Talk to INIHOME if this is not what you expected.',
       waiting_approval: 'Waiting for approval',
       blocked: 'Blocked',
       overdue: 'Late',

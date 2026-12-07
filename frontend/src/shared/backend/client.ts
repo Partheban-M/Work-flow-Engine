@@ -122,6 +122,9 @@ export interface HistoryEvent {
 
 export interface Dashboard {
   as_of: string
+  /** case status: ACTIVE, COMPLETED, CANCELLED ... A cancelled case is not "complete". */
+  instance_status: string
+  cancelled_tasks: number
   overall_percent_complete: string
   applicable_tasks: number
   closed_tasks: number

@@ -2,7 +2,9 @@
 import { describe, expect, it } from 'vitest'
 import { BackendClient, BackendError } from '../src/shared/backend/client'
 import { IntegratedBackend, applyProfileAction, emptyProfile, routeOf } from '../src/shared/backend/integrated'
-import { actorRoleFor, errorFor, roleLabel, stateFor, templateJourney } from '../src/shared/backend/mapping'
+import { actorRoleFor, dashboardFor, errorFor, progressOf, roleLabel, stateFor, templateJourney } from '../src/shared/backend/mapping'
+import type { Dashboard } from '../src/shared/backend/client'
+import { t } from '../src/shared/strings'
 import type { Action, OnboardCustomerInput } from '../src/shared/types'
 
 type Call = { method: string; url: string; body: unknown }
@@ -134,6 +136,55 @@ describe('mapping', () => {
     // a task that waits for its starting event is a conflict with a readable reason, not a retry
     expect(errorFor(new BackendError('conflict', 'waiting for the event', 409, 'AWAITING_TRIGGER'), true).code).toBe('backend_conflict')
     expect(errorFor(new BackendError('network', 'x'), true).next_step).toContain('Nothing was changed')
+  })
+})
+
+describe('dashboard: a cancelled journey is not a finished one', () => {
+  const dashboard = (over: Partial<Dashboard>): Dashboard => ({
+    as_of: '2026-12-07T00:00:00Z',
+    instance_status: 'ACTIVE',
+    cancelled_tasks: 0,
+    overall_percent_complete: '2.44',
+    applicable_tasks: 41,
+    closed_tasks: 1,
+    ready_tasks: 1,
+    in_progress_tasks: 0,
+    pending_approval_tasks: 0,
+    blocked_tasks: 0,
+    remediating_tasks: 0,
+    remaining_days: '193.00',
+    expected_completion_at: null,
+    sla_breached_task_ids: [],
+    total_budget: '0.00',
+    total_estimated_cost: '0.00',
+    total_spent: '0.00',
+    remaining_balance: '0.00',
+    is_over_budget: false,
+    ...over
+  })
+
+  it('an active journey keeps its numbers', () => {
+    const view = dashboardFor(dashboard({}))
+    expect(view.instance_status).toBe('ACTIVE')
+    expect(progressOf(view)).toEqual({ cancelled: false, counts: { done: 1, total: 41, percent: 2.44 } })
+  })
+
+  it('a completed journey is 100%', () => {
+    const view = dashboardFor(dashboard({ instance_status: 'COMPLETED', closed_tasks: 41, overall_percent_complete: '100.00' }))
+    expect(progressOf(view)).toEqual({ cancelled: false, counts: { done: 41, total: 41, percent: 100 } })
+  })
+
+  it('a cancelled journey says so and counts the cancelled tasks as not done', () => {
+    // what the service sends after a case is cancelled with one task done
+    const view = dashboardFor(dashboard({ instance_status: 'CANCELLED', applicable_tasks: 1, closed_tasks: 1, cancelled_tasks: 40 }))
+    expect(view.instance_status).toBe('CANCELLED')
+    const progress = progressOf(view)
+    expect(progress).toEqual({ cancelled: true, counts: { done: 1, total: 41, percent: 2.44 } })
+    const line = t('backend.summary.progress_cancelled', progress.counts)
+    expect(line).toContain('cancelled')
+    expect(line).toContain('1 of 41')
+    expect(line).not.toContain('100')
+    expect(t('backend.summary.cancelled')).toBe('Cancelled')
   })
 })
 

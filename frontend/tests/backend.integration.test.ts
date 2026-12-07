@@ -13,6 +13,7 @@ import { BackendClient } from '../src/shared/backend/client'
 import { IntegratedBackend, applyProfileAction, emptyProfile, type LocalProfile } from '../src/shared/backend/integrated'
 import type { Action, Preferences, Project, Task, WorkflowData } from '../src/shared/types'
 import { customerBuckets } from '../src/shared/engine/selectors'
+import { progressOf } from '../src/shared/backend/mapping'
 
 const URL = process.env.INIHOME_BACKEND_URL
 const PREFS: Preferences = { style: '', materials: [], priorities: [], contact_medium: 'whatsapp', language: 'en' }
@@ -329,5 +330,83 @@ describe.skipIf(!URL)('Customer app against the workflow service', () => {
     const body = { workflow_id: 'WF_TN_PURCHASE', customer_id: 'cus_raw', instance_id: `INST-RAW${Date.now()}`, total_budget: '0' }
     await expect(raw.createInstance(body)).rejects.toMatchObject({ kind: 'validation', status: 422 })
     await expect(raw.createInstance({ ...body, context: { property_type: 'BUNGALOW' } })).rejects.toMatchObject({ kind: 'validation', status: 422 })
+  })
+
+  /** Not the app: the INIHOME operator on a journey of its own, with plain HTTP calls. */
+  const operatorOn = async (instanceId: string, body: Record<string, unknown>): Promise<number> => {
+    const response = await fetch(`${URL}/instances/${encodeURIComponent(instanceId)}/actions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    return response.status
+  }
+  const purchaseJourney = async (name: string): Promise<{ id: string; project: () => Promise<Project> }> => {
+    const input = { name, phone: '', journey_id: 'WF_TN_PURCHASE', district: 'Chennai', town: '', site_address: '', budget_amount: null, preferences: PREFS, answers: { property_type: 'APARTMENT' } }
+    const outcome = await customerApp.run({ type: 'customer.onboard', input })
+    if (!outcome.ok) throw new Error(outcome.error.message)
+    const [instance] = (await raw.listInstances()).filter((i) => i.customer_id === outcome.created_id)
+    const id = instance.instance_id
+    const project = async (): Promise<Project> => {
+      const found = (await view()).projects.find((x) => x.id === id)
+      if (!found) throw new Error('project missing')
+      return found
+    }
+    return { id, project }
+  }
+  /** Close a task with the actions the service offers for it (a task with approval takes three). */
+  const finish = async (instanceId: string, taskId: string): Promise<void> => {
+    for (let i = 0; i < 4; i++) {
+      const todo = await raw.getTodo(instanceId)
+      const item = [...todo.actionable_now, ...todo.in_progress].find((x) => x.task_id === taskId)
+      if (!item) return
+      const action = (['START', 'SUBMIT_FOR_APPROVAL', 'COMPLETE'] as const).find((a) => item.allowed_actions.includes(a))
+      expect(await operatorOn(instanceId, { action, task_id: taskId })).toBe(200)
+    }
+    throw new Error(`${taskId} did not close`)
+  }
+
+  it('a held task whose handler is still open is shown as waiting, and the service refuses to resolve it', async () => {
+    const { id, project } = await purchaseJourney('Test Held')
+    for (const taskId of ['P01.01', 'P01.02', 'P01.03']) await finish(id, taskId)
+    expect(await operatorOn(id, { action: 'START', task_id: 'P01.06' })).toBe(200)
+    expect(await operatorOn(id, { action: 'FAIL', task_id: 'P01.06', outcome_code: 'FUNDING_GAP' })).toBe(200)
+
+    // the service does not offer RESOLVE_EXCEPTION while handler P09.09 is open, and refuses it
+    const todo = await raw.getTodo(id)
+    const held = todo.blocked_or_remediating.find((x) => x.task_id === 'P01.06')
+    expect(held?.allowed_actions).not.toContain('RESOLVE_EXCEPTION')
+    expect(await operatorOn(id, { action: 'RESOLVE_EXCEPTION', task_id: 'P01.06' })).toBe(409)
+
+    // the app tells the customer to wait, not that INIHOME can resolve it now
+    const issue = (await project()).issues.find((x) => x.id.startsWith('iss_hold_') && !x.resolved)
+    expect(issue?.next_step).toContain('Another step has to be finished first')
+
+    // handler done: the hold can end, and what is offered is accepted
+    await finish(id, 'P09.09')
+    const after = (await raw.getTodo(id)).blocked_or_remediating.find((x) => x.task_id === 'P01.06')
+    if (after) {
+      expect(after.allowed_actions).toContain('RESOLVE_EXCEPTION')
+      expect(await operatorOn(id, { action: 'RESOLVE_EXCEPTION', task_id: 'P01.06' })).toBe(200)
+    }
+    expect((await raw.getTodo(id)).blocked_or_remediating.some((x) => x.task_id === 'P01.06')).toBe(false)
+  })
+
+  it('a cancelled journey is shown as cancelled, never as 100% complete', async () => {
+    const { id, project } = await purchaseJourney('Test Cancelled')
+    await finish(id, 'P01.01')
+    const before = await raw.getDashboard(id)
+    expect(before).toMatchObject({ instance_status: 'ACTIVE', closed_tasks: 1, cancelled_tasks: 0 })
+    // the workbook cancels the case on this outcome
+    expect(await operatorOn(id, { action: 'START', task_id: 'P01.02' })).toBe(200)
+    expect(await operatorOn(id, { action: 'FAIL', task_id: 'P01.02', outcome_code: 'FEMA_BARRED_ASSET' })).toBe(200)
+
+    const dashboard = await raw.getDashboard(id)
+    expect(dashboard.instance_status).toBe('CANCELLED')
+    expect(dashboard.overall_percent_complete).toBe(before.overall_percent_complete)
+    expect(Number(dashboard.overall_percent_complete)).toBeLessThan(100)
+    expect(dashboard.cancelled_tasks).toBe(before.applicable_tasks - 1)
+
+    const shown = (await project()).backend?.dashboard
+    expect(shown).toMatchObject({ instance_status: 'CANCELLED', cancelled_tasks: dashboard.cancelled_tasks, percent_complete: dashboard.overall_percent_complete })
+    expect(progressOf(shown!)).toMatchObject({ cancelled: true, counts: { done: 1, total: before.applicable_tasks } })
+    // nothing is left for the customer to do on it
+    expect(customerBuckets(await view(), await project()).todos).toEqual([])
   })
 })
