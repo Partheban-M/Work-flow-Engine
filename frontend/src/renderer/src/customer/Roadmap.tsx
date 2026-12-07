@@ -15,6 +15,8 @@ const ROW = 164 // distance between two rows of the road
 const TOP = 78 // room above the first row for the stage flag
 const BEND = 46 // how far a U-turn swings out
 const WIDE = 900 // from this page width, all tracks are drawn side by side
+/** Journey names longer than this are set in a smaller heading. Workbook names run to 70 letters. */
+export const LONG_TITLE = 40
 
 interface Stop {
   id: string
@@ -74,7 +76,7 @@ export function Roadmap({ project, nav, trackId, onTrack }: { project: Project; 
   return (
     <div className="page wide" ref={page}>
       <header className="stack tight">
-        <h1 className="display">{lt(journey.title)}</h1>
+        <h1 className={`display ${lt(journey.title).length > LONG_TITLE ? 'long' : ''}`}>{lt(journey.title)}</h1>
         <div className="row wrap" style={{ gap: 8 }}>
           {tracks.length > 1 && <span className="strong">{t('customer.tracks.together', { n: tracks.length })}</span>}
           {!data.meta.backend && <span className="chip demo">{t('common.demo_tag')}</span>}
@@ -199,10 +201,12 @@ function TrackRoad({ project, stages, nav, focus }: { project: Project; stages: 
     const inRow = stops.filter((s) => s.stageStart && s.row === stop.row).sort((a, b) => a.x - b.x)
     const i = inRow.indexOf(stop)
     const other = stop.align === 'right' ? inRow[i - 1] : inRow[i + 1]
-    if (!other) return undefined
+    // a flag alone in its row still ends inside the road, so a long stage name is cut with "…" and not by the edge
+    const toEdge = Math.max(60, (stop.align === 'right' ? stop.x + 16 : width - stop.x + 16) - 4)
+    if (!other) return toEdge
     const bothInward = stop.align === 'right' || other.align === 'right'
     const room = Math.abs(other.x - stop.x) + (bothInward ? 32 : 0) - 8
-    return Math.max(60, bothInward ? room / 2 : room)
+    return Math.min(toEdge, Math.max(60, bothInward ? room / 2 : room))
   }
 
   return (
@@ -237,7 +241,8 @@ function TrackRoad({ project, stages, nav, focus }: { project: Project; stages: 
           <button
             key={stop.id}
             className={`stop ${stop.status} ${stop.mine && stop.status !== 'done' ? 'mine' : ''} ${stop.turn ? `turn-${stop.turn}` : ''}`}
-            style={{ left: stop.x, top: stop.y, width: stop.turn ? Math.max(80, perRow - 46) : Math.max(88, perRow - 8) }}
+            // a stop at a U-turn leans away from the road; its label ends before the label of the stop next to it starts
+            style={{ left: stop.x, top: stop.y, width: stop.turn ? Math.max(80, Math.min(perRow - 46, perRow / 2 + 14)) : Math.max(88, perRow - 8) }}
             onClick={() => task && nav.openTask(task.id)}
             aria-label={`${stop.title}: ${t(`customer.roadmap.legend.${stop.status}`)}`}
           >

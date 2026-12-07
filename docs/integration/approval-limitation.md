@@ -1,5 +1,14 @@
 # Approval in integrated mode: the current limitation
 
+> **Scope note, branch `integration/customer-frontend-backend` (Customer-only).**
+> "What the apps do today" below describes the checkpoint branch
+> `integration/mobile-frontend-backend` (`5246b45`), where a coordinator in the Partner app
+> could approve every task. On the Customer-only branch **no app can approve anything**:
+> the Partner app is not part of this branch, and the Customer app submits its own tasks for approval
+> and then refuses any further action on them (`awaiting_approval`). Approval is recorded
+> in the service by other means (API). None of the options below has been applied; this is
+> closest to option 2, as a consequence of the scope, not as a decision on who approves.
+
 Status: **open decision.** Nothing described under "Options" has been applied.
 
 ## What the workbook says

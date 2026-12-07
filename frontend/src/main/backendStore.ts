@@ -1,9 +1,9 @@
-// Integrated mode store. Same surface as the demo Store, so the windows, the
-// preload API and the screens do not change.
+// Integrated mode store, used by the Customer app only. Same surface as the demo
+// Store, so the window, the preload API and the screens do not change.
 //
 // Workflow state is read from and written to the Python workflow service only.
-// The one file written here is the device profile (names, family, partner
-// profiles, preferences): the service has no people yet. It holds no task state.
+// The one file written here is the device profile (names, family, preferences):
+// the service has no people yet. It holds no task state.
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { Action, DispatchResult, WorkflowData } from '@shared/types'
@@ -23,7 +23,6 @@ export class BackendStore {
   readonly dir: string
   readonly file: string
   private readonly lock: string
-  private readonly appKind: string
   private readonly backend: IntegratedBackend
   private readonly pollMs: number
   private poll: NodeJS.Timeout | null = null
@@ -32,11 +31,10 @@ export class BackendStore {
   private digest = ''
   private onChange: ((data: WorkflowData) => void) | null = null
 
-  constructor(dir: string, appKind: string, backendUrl: string, pollMs = 2000) {
+  constructor(dir: string, backendUrl: string, pollMs = 2000) {
     this.dir = dir
     this.file = path.join(dir, FILE_NAME)
     this.lock = `${this.file}.lock`
-    this.appKind = appKind
     this.backend = new IntegratedBackend(new BackendClient({ baseUrl: backendUrl }))
     this.pollMs = Math.max(500, pollMs)
   }
@@ -75,7 +73,7 @@ export class BackendStore {
     await fs.rename(tmp, this.file)
   }
 
-  /** The customer app and the partner app share the profile file, so changes take a lock. */
+  /** Two windows of the app could write the profile file at once, so changes take a lock. */
   private async withLock<T>(fn: () => Promise<T>): Promise<T> {
     const started = Date.now()
     for (;;) {
@@ -115,7 +113,7 @@ export class BackendStore {
   /** Device profile plus the newest state of the service. Never throws for a service that is down. */
   async read(): Promise<WorkflowData> {
     const [profile, snapshot] = await Promise.all([this.readProfile(), this.backend.snapshot()])
-    const data = this.backend.compose(profile, snapshot, this.revision, this.appKind)
+    const data = this.backend.compose(profile, snapshot, this.revision)
     const { meta, ...rest } = data
     const digest = JSON.stringify({ rest, reachable: meta.backend?.reachable, error: meta.backend?.error })
     if (digest !== this.digest) {

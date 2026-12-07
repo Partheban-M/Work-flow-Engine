@@ -17,7 +17,8 @@ export type BackendStatus =
   | 'CANCELLED'
 
 /** The task actions the app sends. SKIP, WAIVE, FAIL, REPORT_ISSUE and CANCEL are not offered (see INTEGRATION.md). */
-export type BackendAction = 'START' | 'SUBMIT_FOR_APPROVAL' | 'COMPLETE' | 'RESOLVE_EXCEPTION'
+/** The only actions the Customer app sends. The service has more (approve, resolve, skip, waive, cancel). */
+export type BackendAction = 'START' | 'SUBMIT_FOR_APPROVAL' | 'COMPLETE'
 
 export interface WorkflowSummary {
   workflow_id: string

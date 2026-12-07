@@ -105,7 +105,7 @@ export function Me({ viewer, onSwitch, textSize, onTextSize }: { viewer: Viewer;
         </>
       )}
 
-      {data?.meta.backend ? <BackendPanel gaps={['vendors', 'change']} /> : <ResetDemo />}
+      {data?.meta.backend ? <BackendPanel gaps={['others', 'vendors', 'change']} /> : <ResetDemo />}
     </div>
   )
 }

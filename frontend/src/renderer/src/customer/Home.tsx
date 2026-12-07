@@ -9,9 +9,10 @@ import { Art } from '@ui/art'
 import { Avatar, NoAvatar } from '@ui/people'
 import { dueLabel, slotLabel } from '@ui/format'
 import type { Nav } from './App'
+import { LONG_TITLE } from './Roadmap'
 import { UpdatesSheet } from '@ui/Updates'
 import { Segments, personOn, trackLine } from './Tracks'
-import { BackendSummary } from '@ui/Backend'
+import { BackendSummary, otherRoleText, stateText } from '@ui/Backend'
 
 export function Home({ viewer, project, nav }: { viewer: Viewer; project: Project; nav: Nav }): ReactNode {
   const { data, dispatch, now } = useStore()
@@ -30,6 +31,7 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
   const problems = openIssues(project).filter((i) => i.type === 'failed_inspection' || i.type === 'missed_deadline' || i.type === 'blocked')
   const news = unread(data, 'customer', viewer.id).length
   const todoCount = mine.length + proposed.length + drafts.length
+  const longTitle = project.title.length > LONG_TITLE
   const trackArt = (task: Task): string => (journey && tracks.length > 1 ? (trackOfStep(journey, task.step_id)?.art ?? '') : '')
 
   return (
@@ -38,7 +40,7 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
         <Avatar id={viewer.id} name={viewer.name} role={viewer.member ? 'family' : 'customer'} size={52} />
         <div className="stack tight grow" style={{ gap: 2 }}>
           <span className="small">{t('customer.home.hello', { name: viewer.name.split(' ')[0] })}</span>
-          <h1 className="display">{project.title}</h1>
+          {!longTitle && <h1 className="display">{project.title}</h1>}
           {viewer.member && <span className="small">{t('customer.home.helping', { name: viewer.customer.name })}</span>}
         </div>
         <button className="icon-btn" aria-label={t('updates.title')} onClick={() => setUpdates(true)}>
@@ -46,6 +48,8 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
           {news > 0 && <span className="badge">{news}</span>}
         </button>
       </header>
+      {/* a long journey name gets the full width under the greeting, in a smaller size */}
+      {longTitle && <h1 className="display long">{project.title}</h1>}
 
       <section className="card tracks-card">
         <div className="section-head" style={{ marginBottom: 2 }}>
@@ -60,8 +64,8 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
               <Art name={track.art} size={54} />
               <span className="grow stack tight" style={{ gap: 5 }}>
                 <span className="row" style={{ gap: 8 }}>
-                  <span className="subtitle grow">{lt(track.title)}</span>
-                  <span className="small">{t('customer.tracks.count', { done: track.done, total: track.total })}</span>
+                  <span className={`subtitle grow ${tracks.length === 1 && longTitle ? 'clamp-2' : ''}`} title={lt(track.title)}>{lt(track.title)}</span>
+                  <span className="small" style={{ flex: 'none' }}>{t('customer.tracks.count', { done: track.done, total: track.total })}</span>
                 </span>
                 <Segments statuses={track.statuses} />
                 <span className="row" style={{ gap: 8 }}>
@@ -159,12 +163,14 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
           <div className="list">
             {buckets.inProgress.map((task) => {
               const who = personOn(data, project, task)
-              const line = who
+              const line = task.actor_role === 'customer'
+                ? t('customer.home.you')
+                : who
                 ? task.when.start && task.when.end
                   ? `${who.name}, ${slotLabel(task.when.start, task.when.end, now, true)}`
                   : who.name
                 : task.backend
-                  ? t(`role.${task.actor_role}`)
+                  ? otherRoleText(task)
                   : t('customer.home.waiting_assign')
               const tone = task.state === 'blocked' || task.state === 'rework' ? 'blocked' : task.state === 'in_progress' ? 'current' : ''
               return (
@@ -174,7 +180,7 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
                     <span className="item-title" style={{ display: 'block' }}>{lt(task.title)}</span>
                     <span className="small">{line}</span>
                   </span>
-                  <span className={`chip ${tone}`}>{t(`state.${task.state}`)}</span>
+                  <span className={`chip ${tone}`}>{stateText(task.state, !!task.backend)}</span>
                 </button>
               )
             })}
@@ -211,7 +217,7 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
                 <Art name={task.kind} size={46} />
                 <span className="grow">
                   <span className="item-title" style={{ display: 'block' }}>{lt(task.title)}</span>
-                  <span className="small">{task.actor_role === 'customer' ? t('customer.home.you') : t(`role.${task.actor_role}`)}</span>
+                  <span className="small">{task.actor_role === 'customer' ? t('customer.home.you') : task.backend ? otherRoleText(task) : t(`role.${task.actor_role}`)}</span>
                 </span>
               </button>
             ))}

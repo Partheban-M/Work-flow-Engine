@@ -1,8 +1,8 @@
-// The HTTP adapter without a server: request shapes, retries and error mapping.
+// The Customer app's HTTP adapter without a server: request shapes, retries and error mapping.
 import { describe, expect, it } from 'vitest'
 import { BackendClient, BackendError } from '../src/shared/backend/client'
 import { IntegratedBackend, applyProfileAction, emptyProfile, routeOf } from '../src/shared/backend/integrated'
-import { actorRoleFor, errorFor, stateFor } from '../src/shared/backend/mapping'
+import { actorRoleFor, errorFor, roleLabel, stateFor } from '../src/shared/backend/mapping'
 import type { Action } from '../src/shared/types'
 
 type Call = { method: string; url: string; body: unknown }
@@ -112,11 +112,12 @@ describe('mapping', () => {
     expect(stateFor('CANCELLED', null)).toBe('cancelled')
   })
 
-  it('shows unlisted workbook roles to the coordinator', () => {
+  it('tells the customer tasks from all others, and labels others by workbook role', () => {
     expect(actorRoleFor('R_CUSTOMER')).toBe('customer')
-    expect(actorRoleFor('R_CONTRACTOR')).toBe('labour')
-    expect(actorRoleFor('R_LEGAL')).toBe('coordinator')
-    expect(actorRoleFor(null)).toBe('coordinator')
+    for (const other of ['R_CONTRACTOR', 'R_LEGAL', 'R_SELLER', 'R_PROJECT_MANAGER', null]) expect(actorRoleFor(other)).not.toBe('customer')
+    expect(roleLabel('R_SUB_REGISTRAR')).toBe('Sub registrar')
+    expect(roleLabel('R_LEGAL')).toBe('Legal')
+    expect(roleLabel(null)).toBe('')
   })
 
   it('every failure gets a message and a next step', () => {
@@ -126,6 +127,7 @@ describe('mapping', () => {
       expect(error.next_step).not.toMatch(/^errors\./)
     }
     expect(errorFor(new BackendError('conflict', 'x', 409, 'CONCURRENT_MODIFICATION'), true).code).toBe('backend_concurrent')
+    expect(errorFor(new BackendError('conflict', 'x', 409, 'VERSION_CONFLICT'), true).code).toBe('backend_concurrent')
     expect(errorFor(new BackendError('network', 'x'), true).next_step).toContain('Nothing was changed')
   })
 })
@@ -139,33 +141,48 @@ describe('integrated mode routing', () => {
       { type: 'catalogue.remove', vendor_id: 'v', item_id: 'i' },
       { type: 'task.reschedule', project_id: 'p', task_id: 't', by: 'b', due: '' },
       { type: 'inspection.record', project_id: 'p', task_id: 't', by: 'b', checklist: [] },
-      { type: 'change_request.add', project_id: 'p', text: 'x', by: 'b' }
+      { type: 'change_request.add', project_id: 'p', text: 'x', by: 'b' },
+      // Partner work is outside the Customer integration
+      { type: 'task.start', project_id: 'p', task_id: 't', by: 'b' },
+      { type: 'task.finish', project_id: 'p', task_id: 't', by: 'b', note: 'done' },
+      { type: 'task.unblock', project_id: 'p', task_id: 't', by: 'b' },
+      { type: 'partner.onboard', input: { name: 'Test Mason', role: 'labour', skills: ['masonry'], category: '', service_area: ['Coimbatore'], contact_medium: 'phone_call', phone: '', about: '' } }
     ]
     for (const action of unsupported) expect(routeOf(action)).toBe('unsupported')
     const { api, calls } = client([])
-    const outcome = await new IntegratedBackend(api).run(unsupported[0])
-    expect(outcome.ok).toBe(false)
+    for (const action of unsupported) {
+      const outcome = await new IntegratedBackend(api).run(action)
+      expect(outcome).toMatchObject({ ok: false, error: { code: 'not_in_backend' } })
+    }
     expect(calls).toHaveLength(0)
   })
 
   it('keeps people in the device profile and never creates workflow state there', () => {
     const profile = emptyProfile()
     const now = '2026-12-07T10:00:00.000Z'
-    const { created_id } = applyProfileAction(
-      profile,
-      { type: 'partner.onboard', input: { name: 'Test Mason', role: 'labour', skills: ['masonry'], category: '', service_area: ['Coimbatore'], contact_medium: 'phone_call', phone: '', about: '' } },
-      now
-    )
-    expect(profile.partners.map((p) => p.id)).toEqual([created_id])
-    expect(Object.keys(profile)).toEqual(['profile_version', 'customers', 'partners', 'preferences', 'notifications', 'sites'])
-    expect(() => applyProfileAction(profile, { type: 'task.start', project_id: 'p', task_id: 't', by: 'b' }, now)).toThrow()
+    profile.customers.push({ id: 'cus_1', name: 'Test Customer', phone: '', family: [], location: { district: 'Coimbatore', town: '' }, budget: { amount: null, label: 'sample' }, created_at: now })
+    const { created_id } = applyProfileAction(profile, { type: 'family.add', customer_id: 'cus_1', name: 'Test Sister', relation: 'sister' }, now)
+    expect(profile.customers[0].family.map((m) => m.id)).toEqual([created_id])
+    expect(Object.keys(profile)).toEqual(['profile_version', 'customers', 'preferences', 'notifications', 'sites'])
+    expect(() => applyProfileAction(profile, { type: 'todo.complete', project_id: 'p', task_id: 't', by: 'b' } as Action, now)).toThrow()
+    expect(() => applyProfileAction(profile, { type: 'partner.onboard', input: { name: 'Test Mason', role: 'labour', skills: [], category: '', service_area: [], contact_medium: 'phone_call', phone: '', about: '' } }, now)).toThrow()
   })
 
-  it('a photo is refused instead of being dropped silently', async () => {
-    const { api, calls } = client([])
-    const outcome = await new IntegratedBackend(api).run({ type: 'task.finish', project_id: 'p', task_id: 't', by: 'b', photo: 'attachments/x.jpg' })
-    expect(outcome).toMatchObject({ ok: false, error: { code: 'attachments_not_in_backend' } })
-    expect(calls).toHaveLength(0)
+  it('an expense is checked before anything is sent, and a service failure comes back as a message with a next step', async () => {
+    // bad amount: refused without a single request
+    const none = client([])
+    const bad = await new IntegratedBackend(none.api).run({ type: 'expense.add', project_id: 'I1', task_id: 'T1', amount: 'abc', by: 'c1' })
+    expect(bad).toMatchObject({ ok: false, error: { code: 'expense_invalid' } })
+    expect(none.calls).toEqual([])
+    // the service answers 500 while the app looks the task up: no expense is posted
+    const broken = client([json(500, { code: 'INTERNAL', message: 'boom', details: {} }), json(500, { code: 'INTERNAL', message: 'boom', details: {} }), json(500, { code: 'INTERNAL', message: 'boom', details: {} })])
+    const failed = await new IntegratedBackend(broken.api).run({ type: 'expense.add', project_id: 'I1', task_id: 'T1', amount: '100', by: 'c1' })
+    expect(failed.ok).toBe(false)
+    if (!failed.ok) {
+      expect(failed.error.message).toBeTruthy()
+      expect(failed.error.next_step).toBeTruthy()
+    }
+    expect(broken.calls.every((c) => c.method === 'GET')).toBe(true)
   })
 
   it('shows the last known state and says so when the service is down', async () => {
@@ -173,8 +190,9 @@ describe('integrated mode routing', () => {
     const backend = new IntegratedBackend(api)
     const snapshot = await backend.snapshot()
     expect(snapshot.link.reachable).toBe(false)
-    const data = backend.compose(emptyProfile(), snapshot, 1, 'customer')
+    const data = backend.compose(emptyProfile(), snapshot, 1)
     expect(data.meta.backend).toMatchObject({ reachable: false, auth: 'not_implemented' })
     expect(data.projects).toEqual([])
+    expect(data.partners).toEqual([])
   })
 })

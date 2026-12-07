@@ -15,18 +15,27 @@ export function Welcome({ onPick, onNew }: { onPick: (customerId: string, member
         <div className="brand">INIHOME</div>
         <div className="stack tight">
           <h1 className="display">{t('customer.welcome.title')}</h1>
-          <p className="small">{t('customer.welcome.hint')}</p>
+          <p className="small">{t(data.meta.backend ? 'backend.welcome_hint' : 'customer.welcome.hint')}</p>
         </div>
+        {data.meta.backend && (
+          <div className="banner info" role="note">
+            <span style={{ flex: 'none' }}><Icon name="alert" /></span>
+            <div>{t('backend.welcome_no_signin')}</div>
+          </div>
+        )}
         {data.customers.map((c) => {
           const project = projectOf(data, c.id)
           const journey = project && data.journeys.find((j) => j.id === project.journey_id)
+          // integrated mode: a journey started on another device has no name here, only the service's customer id
+          const unknown = !!data.meta.backend && c.name === c.id
           return (
             <div key={c.id} className="list">
               <button className="item" onClick={() => onPick(c.id, null)}>
                 <Avatar id={c.id} name={c.name} role="customer" size={52} />
                 <span className="grow">
-                  <span className="item-title" style={{ display: 'block' }}>{c.name}</span>
-                  <span className="small">{lt(journey?.title)}</span>
+                  <span className="item-title" style={{ display: 'block' }}>{unknown ? t('backend.welcome_other_device') : c.name}</span>
+                  <span className="small" style={{ display: 'block' }}>{lt(journey?.title)}</span>
+                  {unknown && <span className="tiny" style={{ display: 'block', overflowWrap: 'anywhere' }}>{t('backend.welcome_other_device_hint', { id: c.id })}</span>}
                 </span>
                 <Icon name="next" />
               </button>

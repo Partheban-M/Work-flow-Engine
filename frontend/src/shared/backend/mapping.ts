@@ -4,28 +4,25 @@ import type { ActorRole, BackendDashboard, Customer, Issue, Journey, Project, Ro
 import { t } from '../strings'
 import { BackendError, type BackendStatus, type Dashboard, type HistoryEvent, type InstanceState, type TodoItem, type TodoList, type TransitionResult, type WorkflowSummary } from './client'
 
+/** The workbook role whose tasks are the customer's own to-dos. */
+export const CUSTOMER_ROLE_ID = 'R_CUSTOMER'
+
 /**
- * PROVISIONAL. The workbook has 27 roles, the apps have the customer and five partner
- * roles. This table only decides on which screen a task is shown. It is not access
- * control and it is not sent to the service. Roles not listed are shown to the
- * INIHOME coordinator. The product owner has to confirm or replace it (INTEGRATION.md).
+ * The Customer app needs one thing from a role: is this task the customer's or not.
+ * The workbook's other 26 roles are NOT mapped onto app roles here; "coordinator" is
+ * only the type's placeholder for "not the customer" and is never shown. The screens
+ * label such a step with the workbook role itself (see roleLabel).
+ * Display only: not access control, and never sent to the service.
  */
-export const ROLE_MAP: Record<string, ActorRole> = {
-  R_CUSTOMER: 'customer',
-  R_ARCHITECT: 'architect',
-  R_STRUCTURAL_ENGINEER: 'architect',
-  R_MEP_DESIGNER: 'architect',
-  R_SURVEYOR: 'architect',
-  R_CONTRACTOR: 'labour',
-  R_SITE_ENGINEER: 'labour',
-  R_VENDOR: 'vendor',
-  R_QA_ENGINEER: 'quality_checker',
-  R_TEST_LAB: 'quality_checker',
-  R_BANK_VALUER: 'quality_checker'
+export function actorRoleFor(roleId: string | null): ActorRole {
+  return roleId === CUSTOMER_ROLE_ID ? 'customer' : 'coordinator'
 }
 
-export function actorRoleFor(roleId: string | null): ActorRole {
-  return (roleId && ROLE_MAP[roleId]) || 'coordinator'
+/** "R_SUB_REGISTRAR" -> "Sub registrar". The service returns role ids only, no role names. */
+export function roleLabel(roleId: string | null): string {
+  if (!roleId) return ''
+  const words = roleId.replace(/^R_/, '').toLowerCase().split('_').join(' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
 export function stateFor(status: BackendStatus | null, reason: string | null): TaskState {
@@ -52,8 +49,7 @@ export function stateFor(status: BackendStatus | null, reason: string | null): T
 }
 
 function kindFor(item: TodoItem, role: ActorRole): StepKind {
-  if (role === 'customer') return item.required_documents.length > 0 ? 'document' : 'work'
-  return role === 'vendor' ? 'supply' : 'work'
+  return role === 'customer' && item.required_documents.length > 0 ? 'document' : 'work'
 }
 
 function titleOf(item: TodoItem): string {
@@ -305,7 +301,7 @@ export function errorFor(error: unknown, write: boolean): UiError {
     case 'not_found':
       return uiError('backend_not_found', { detail })
     case 'conflict':
-      return error.code === 'CONCURRENT_MODIFICATION' ? uiError('backend_concurrent') : uiError('backend_conflict', { detail })
+      return error.code === 'CONCURRENT_MODIFICATION' || error.code === 'VERSION_CONFLICT' ? uiError('backend_concurrent') : uiError('backend_conflict', { detail })
     case 'validation':
       return uiError('backend_validation', { detail })
     case 'forbidden':

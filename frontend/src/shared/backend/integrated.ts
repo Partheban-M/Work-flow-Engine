@@ -2,12 +2,15 @@
 //
 //   - journeys, projects, tasks, history, progress, money  -> read from the service
 //   - every task change                                     -> one of the service's actions
-//   - names, family, partner profiles, preferences          -> a small profile kept on this
+//   - names, family, preferences                            -> a small profile kept on this
 //     device, because the service has no people yet. It holds no workflow state.
+//
+// Scope: the Customer app only. Partner work (start, finish, approve, resolve) is not
+// offered here; those actions are refused like everything else the app cannot do.
 //   - everything the service cannot do                      -> refused with a clear message
 //
 // Pure TypeScript (fetch only), so a web or mobile build can use it unchanged.
-import type { Action, BackendLink, Customer, Journey, Notification, Partner, Preferences, Project, Task, WorkflowData } from '../types'
+import type { Action, BackendLink, Customer, Journey, Notification, Preferences, Project, Task, WorkflowData } from '../types'
 import { FILE_VERSION } from '../types'
 import { applyAction } from '../engine/actions'
 import { EngineError, newId } from '../engine/util'
@@ -20,7 +23,6 @@ export const PROFILE_VERSION = 1
 export interface LocalProfile {
   profile_version: number
   customers: Customer[]
-  partners: Partner[]
   preferences: Record<string, Preferences>
   notifications: Notification[]
   /** site address typed at onboarding, by customer id */
@@ -28,22 +30,22 @@ export interface LocalProfile {
 }
 
 export function emptyProfile(): LocalProfile {
-  return { profile_version: PROFILE_VERSION, customers: [], partners: [], preferences: {}, notifications: [], sites: {} }
+  return { profile_version: PROFILE_VERSION, customers: [], preferences: {}, notifications: [], sites: {} }
 }
 
 export function checkProfile(value: unknown): string | null {
   if (!value || typeof value !== 'object') return 'The profile file is not a JSON object.'
   const p = value as Record<string, unknown>
   if (p.profile_version !== PROFILE_VERSION) return `profile_version must be ${PROFILE_VERSION}.`
-  for (const key of ['customers', 'partners', 'notifications']) if (!Array.isArray(p[key])) return `"${key}" must be a list.`
+  for (const key of ['customers', 'notifications']) if (!Array.isArray(p[key])) return `"${key}" must be a list.`
   for (const key of ['preferences', 'sites']) if (!p[key] || typeof p[key] !== 'object') return `"${key}" is missing.`
   return null
 }
 
 /** Changes to people and preferences. They never touch a task. */
-const PROFILE_ACTIONS = new Set(['preferences.update', 'family.add', 'family.remove', 'partner.onboard', 'partner.update', 'notification.read'])
-/** Changes the workflow service carries out. */
-const WORKFLOW_ACTIONS = new Set(['customer.onboard', 'todo.complete', 'task.start', 'task.finish', 'task.approve', 'task.unblock', 'expense.add'])
+const PROFILE_ACTIONS = new Set(['preferences.update', 'family.add', 'family.remove', 'notification.read'])
+/** Changes the workflow service carries out for the customer. */
+const WORKFLOW_ACTIONS = new Set(['customer.onboard', 'todo.complete', 'expense.add'])
 
 export type ActionRoute = 'profile' | 'workflow' | 'refresh' | 'unsupported'
 
@@ -64,7 +66,7 @@ export function applyProfileAction(profile: LocalProfile, action: Action, now: s
     file_version: FILE_VERSION,
     meta: { revision: 0, updated_at: now, updated_by: 'profile' },
     customers: profile.customers,
-    partners: profile.partners,
+    partners: [],
     availability: [],
     catalogue: [],
     journeys: [],
@@ -74,7 +76,6 @@ export function applyProfileAction(profile: LocalProfile, action: Action, now: s
   }
   const outcome = applyAction(scratch, action, { now })
   profile.customers = scratch.customers
-  profile.partners = scratch.partners
   profile.preferences = scratch.preferences
   profile.notifications = scratch.notifications.slice(-200)
   return { created_id: outcome.created_id }
@@ -149,7 +150,7 @@ export class IntegratedBackend {
   }
 
   /** The whole document for the screens: the device's people plus the service's journeys and projects. */
-  compose(profile: LocalProfile, snapshot: Snapshot, revision: number, appKind: string): WorkflowData {
+  compose(profile: LocalProfile, snapshot: Snapshot, revision: number): WorkflowData {
     const customers = [...profile.customers]
     const journeys: Journey[] = snapshot.workflows.filter((w) => w.is_active).map(templateJourney)
     const projects: Project[] = []
@@ -168,9 +169,9 @@ export class IntegratedBackend {
     }
     return {
       file_version: FILE_VERSION,
-      meta: { revision, updated_at: snapshot.link.checked_at, updated_by: appKind, backend: snapshot.link },
+      meta: { revision, updated_at: snapshot.link.checked_at, updated_by: 'customer', backend: snapshot.link },
       customers,
-      partners: profile.partners,
+      partners: [],
       availability: [],
       catalogue: [],
       journeys,
@@ -255,6 +256,9 @@ export class IntegratedBackend {
           // handing a to-do to family is not stored by the service, so only the customer can act
           if (by !== customerId) throw new EngineError('not_delegated')
           const allowed = task.backend!.allowed_actions
+          // COMPLETE on a task that waits for approval IS the approval. The Customer app
+          // never sends it: no approver is known or checked (docs/integration/approval-limitation.md).
+          if (task.backend!.status === 'PENDING_APPROVAL') throw new EngineError('awaiting_approval')
           if (allowed.includes('COMPLETE')) {
             await this.send(action.project_id, task, 'COMPLETE', by, action.note)
           } else if (allowed.includes('START') && task.backend!.approval_required) {
@@ -268,42 +272,12 @@ export class IntegratedBackend {
           return { ok: true }
         }
 
-        case 'task.start': {
-          const { task } = await this.findTask(action.project_id, action.task_id)
-          if (!task.backend!.allowed_actions.includes('START')) throw new EngineError('bad_state', { state: task.backend!.status })
-          await this.send(action.project_id, task, 'START', action.by)
-          return { ok: true }
-        }
-
-        case 'task.finish': {
-          if (action.photo) return { ok: false, error: uiError('attachments_not_in_backend') }
-          const { task } = await this.findTask(action.project_id, action.task_id)
-          const allowed = task.backend!.allowed_actions
-          if (task.backend!.status !== 'IN_PROGRESS') throw new EngineError('bad_state', { state: task.backend!.status })
-          if (allowed.includes('SUBMIT_FOR_APPROVAL')) await this.send(action.project_id, task, 'SUBMIT_FOR_APPROVAL', action.by, action.note)
-          else if (allowed.includes('COMPLETE')) await this.send(action.project_id, task, 'COMPLETE', action.by, action.note)
-          else throw new EngineError('bad_state', { state: task.backend!.status })
-          return { ok: true }
-        }
-
-        case 'task.approve': {
-          const { task } = await this.findTask(action.project_id, action.task_id)
-          if (task.backend!.status !== 'PENDING_APPROVAL' || !task.backend!.allowed_actions.includes('COMPLETE')) throw new EngineError('bad_state', { state: task.backend!.status })
-          await this.send(action.project_id, task, 'COMPLETE', action.by, action.note)
-          return { ok: true }
-        }
-
-        case 'task.unblock': {
-          const { task } = await this.findTask(action.project_id, action.task_id)
-          if (!task.backend!.allowed_actions.includes('RESOLVE_EXCEPTION')) throw new EngineError('bad_state', { state: task.backend!.status })
-          await this.send(action.project_id, task, 'RESOLVE_EXCEPTION', action.by, action.note)
-          return { ok: true }
-        }
-
         case 'expense.add': {
           const amount = action.amount.trim()
           if (!MONEY.test(amount) || Number(amount) <= 0) return { ok: false, error: uiError('expense_invalid') }
           const { task } = await this.findTask(action.project_id, action.task_id)
+          // the service would accept an expense on any task; the Customer app records only on the customer's own
+          if (task.actor_role !== 'customer') throw new EngineError('expense_not_yours')
           const description = action.description?.trim()
           await this.client.addExpense(action.project_id, { task_id: task.backend!.task_id, amount, ...(description ? { description: description.slice(0, 500) } : {}) })
           return { ok: true }

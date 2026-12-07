@@ -1,5 +1,13 @@
 # Workbook roles and the screens that show their tasks
 
+> **Scope note, branch `integration/customer-frontend-backend` (Customer-only).**
+> The `ROLE_MAP` table described below exists only on the checkpoint branch
+> `integration/mobile-frontend-backend` (`5246b45`). On the Customer-only branch it is
+> removed: the Customer app only tells `R_CUSTOMER` tasks from all others and labels the
+> others with the workbook role id ("Seller", "Legal", "Sub registrar"). No workbook role
+> is mapped to a Partner role, and the Partner app is not part of this branch. The role facts and
+> the questions for the product owner below remain valid for any later Partner work.
+
 Status: **provisional, for the product owner to confirm.** Source of the mapping: `ROLE_MAP` in `frontend/src/shared/backend/mapping.ts`. Source of the role facts: `tests/fixtures/common_schema_v3.xlsx` (sheets `roles`, `task_roles`, `workflow_role_map`, `hard_stop_waiver_roles`), read through the service's own loader.
 
 ## What this mapping is, and is not

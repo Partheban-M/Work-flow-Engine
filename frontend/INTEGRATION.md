@@ -1,33 +1,40 @@
 # Note for the integration teammate
 
-> **Update, 7 Dec 2026: the first integration exists** on branch
-> `integration/mobile-frontend-backend`. The section "Integration status" below says what
-> is connected, what is not, and what still needs a decision. The original note follows
-> it unchanged.
+> **Update, 7 Dec 2026: Customer-only integration** on branch
+> `integration/customer-frontend-backend`. Only the **Customer app** is connected to the
+> Python service. The **Partner app is not part of this branch**: its screens, page, build
+> configuration and icon were removed here. Cyril maintains it on
+> `mobile-application-frontend`. (An earlier checkpoint that also connected the Partner app
+> is kept on `integration/mobile-frontend-backend`, commit `5246b45`.)
+> Scope, limitations and test results: `docs/integration/INTEGRATION_STATUS.md`.
+> The section "Integration status" below gives the technical detail. The original note
+> follows it unchanged, as a **historical record**: it was written when the folder held
+> two apps, so its mentions of the partner app describe `mobile-application-frontend`,
+> not this branch.
 
 ## Integration status
 
 ### How it is connected
 
 ```
-screens (unchanged)  ->  DataPort (preload)  ->  Electron main process
-                                                  |- INIHOME_BACKEND_URL not set: Store        (demo file + TypeScript engine)
-                                                  `- INIHOME_BACKEND_URL set:     BackendStore (HTTP to the Python service)
+screens  ->  DataPort (preload)  ->  Electron main process
+                                      |- INIHOME_BACKEND_URL not set: Store        (demo file + TypeScript engine)
+                                      `- INIHOME_BACKEND_URL set:     BackendStore (HTTP to the Python service)
 ```
 
 - `src/shared/backend/client.ts`: HTTP client. Calls only the endpoints in
   `workflow_engine/api/app.py`. Pure TypeScript and `fetch`, so a web or mobile build can
   reuse it.
-- `src/shared/backend/mapping.ts`: service responses to the shapes the screens use.
-- `src/shared/backend/integrated.ts`: routes every UI action. A task change becomes a
-  service action, a people-or-preferences change goes to the device profile, everything
-  else is refused with a message.
+- `src/shared/backend/mapping.ts`: service responses to the shapes the Customer screens use.
+- `src/shared/backend/integrated.ts`: routes every Customer action. A to-do change becomes
+  a service action, a people-or-preferences change goes to the device profile, everything
+  else (including every action of another role) is refused with a message.
 - `src/main/backendStore.ts`: Electron side. Polls the service and writes the device
   profile.
 
 In integrated mode **the Python engine is the only thing that changes task state.** The
 TypeScript engine is not called for tasks. It is reused only to validate profile forms
-(partner profile, family, preferences) on a document that has no journeys and no projects.
+(family, preferences) on a document that has no journeys and no projects.
 
 HTTP runs in the Electron main process, so the service needs **no CORS** change. A browser
 or mobile build that calls the service directly will need CORS on the service.
@@ -42,7 +49,7 @@ set INIHOME_WORKBOOK=tests\fixtures\common_schema_v3.xlsx
 uvicorn workflow_engine.api.app:create_app_from_env --factory --port 8000
 ```
 
-Apps (from `frontend/`):
+Customer app (from `frontend/`):
 
 ```
 npm install
@@ -54,27 +61,23 @@ npm run dev
 |---|---|---|
 | `INIHOME_WORKBOOK` | service | path of the v3 workbook (required) |
 | `INIHOME_DB_URL` | service | database, default `sqlite:///inihome_workflow.db` |
-| `INIHOME_BACKEND_URL` | apps | address of the service. Not set means demo mode |
-| `INIHOME_BACKEND_POLL_MS` | apps | how often the apps ask for changes, default 2000 |
-| `INIHOME_DATA_DIR` | apps | folder of the demo file or of `integrated_profile.json` |
+| `INIHOME_BACKEND_URL` | Customer app | address of the service. Not set means demo mode |
+| `INIHOME_BACKEND_POLL_MS` | Customer app | how often the app asks for changes, default 2000 |
+| `INIHOME_DATA_DIR` | Customer app | folder of the demo file or of `integrated_profile.json` |
 
 Tests: `npm test` (no server needed) and
 `INIHOME_BACKEND_URL=http://127.0.0.1:8000 npm run test:integration` (real service).
 
-### What each UI action does in integrated mode
+### What each Customer action does in integrated mode
 
 | UI action | Service call |
 |---|---|
 | open the app, refresh | `GET /workflows`, `GET /instances`, then per instance `GET /instances/{id}`, `/todo`, `/history`, `/dashboard` |
 | `customer.onboard` | `POST /instances` (`workflow_id`, `customer_id`, `instance_id`, `total_budget`) |
-| `todo.complete` | `COMPLETE`; for a task that needs approval `START` then `SUBMIT_FOR_APPROVAL` |
-| `task.start` | `START` |
-| `task.finish` | `SUBMIT_FOR_APPROVAL` when the task needs approval, else `COMPLETE` |
-| `task.approve` (new) | `COMPLETE` on a `PENDING_APPROVAL` task |
-| `task.unblock` | `RESOLVE_EXCEPTION` |
+| `todo.complete` | `COMPLETE`; for a task that needs approval `START` then `SUBMIT_FOR_APPROVAL`. Refused on a task that already waits for approval: the app never approves |
 | `expense.add` (new) | `POST /instances/{id}/expenses` |
-| partner profile, family, preferences, read notifications | device profile only |
-| everything else | refused: "This is not connected to the workflow service yet." |
+| family, preferences, read notifications | device profile only |
+| everything else, including `task.start`, `task.finish`, `task.unblock` and partner profiles | refused: "This is not connected to the workflow service yet." |
 
 Each action sends the task's `expected_version_no`. The service's own checks decide; a
 409 or 422 is shown with what to do next and the screen is refreshed. Reads are retried,
@@ -95,6 +98,8 @@ send again because the app chooses the instance id.
 
 | Feature | Why |
 |---|---|
+| The Partner app | not part of this branch. Maintained separately on `mobile-application-frontend` |
+| Steps of other roles, approving, resolving a blocked task | not offered by the Customer app. They are recorded in the service by other means (API) |
 | Assigning a task to a person, accept or decline, calendars, no double booking | the service has roles only |
 | Appointments, vendor booking, vendor catalogue, drawings, change requests | no endpoints |
 | Family hand-over of a to-do | not stored by the service |
@@ -105,19 +110,20 @@ send again because the app chooses the instance id.
 | Checklist ticks and document uploads | shown read-only from `/todo`; the service does not store answers |
 | Notifications about task changes | the service creates none; `external_actions` are not stored |
 | Tracks (construction, loan, functions) | the workbook has phases only; one road is shown |
-| Push | none. The apps poll every 2 seconds |
+| Push | none. The Customer app polls every 2 seconds |
 | Customer name, phone, address, preferences | kept in `integrated_profile.json` on the device; another device sees only the id |
-| Login and roles | **not implemented.** The apps send no role. `actor_user_id` is the device's own id and is not verified |
+| Login and roles | **not implemented.** The app sends no role. `actor_user_id` is the device's own id and is not verified |
 
 ### Decisions still needed
 
-1. **Role mapping.** `ROLE_MAP` in `mapping.ts` puts the workbook's 27 roles onto the
-   customer and five partner roles so a task appears on some screen. It is a placeholder,
-   not access control. Unlisted roles go to the coordinator.
-2. **Who approves.** The service has no approver role. For now the coordinator approves
-   in the partner app, also for customer tasks.
+1. **Roles.** The Customer app only tells `R_CUSTOMER` tasks (the customer's to-dos) from
+   all others, and labels the others with the workbook role id. No workbook role is mapped
+   to an app role. See `docs/integration/role-mapping.md` for the 27 roles.
+2. **Who approves.** The workbook names an approver role per task; the API neither exposes
+   nor enforces it. The Customer app cannot approve anything. See
+   `docs/integration/approval-limitation.md`.
 3. **Where people, calendars and appointments live** (unchanged from the list below).
-4. **Workflow context at onboarding.** The apps send an empty `context`, so applicability
+4. **Workflow context at onboarding.** The app sends an empty `context`, so applicability
    rules use workbook defaults. Which questions to ask (floors, loan, approval route) is open.
 5. **One project per customer** is what the screens show; the service allows several.
 6. **Login.**

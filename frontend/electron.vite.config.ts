@@ -24,8 +24,7 @@ export default defineConfig({
     build: {
       rollupOptions: {
         input: {
-          customer: resolve(__dirname, 'src/renderer/customer.html'),
-          partner: resolve(__dirname, 'src/renderer/partner.html')
+          customer: resolve(__dirname, 'src/renderer/customer.html')
         }
       }
     }

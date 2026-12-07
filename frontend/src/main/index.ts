@@ -1,6 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, session, shell, type IpcMainInvokeEvent } from 'electron'
-import { spawn } from 'node:child_process'
-import { promises as fs, readFileSync } from 'node:fs'
+import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { Action, AppKind, Language, LibraryItem } from '@shared/types'
 import { buildSampleLibrary } from '@shared/library'
@@ -8,24 +7,12 @@ import { Store } from './store'
 import { BackendStore } from './backendStore'
 import { Voice } from './voice'
 
-// ---- which app is this? -------------------------------------------------
-// Packaged: the builder writes "inihomeApp" into package.json.
-// Development: INIHOME_APP, default customer. `npm run dev` starts the
-// customer app, which then starts the partner app as a second process.
-function readPackagedKind(): AppKind | null {
-  try {
-    const pkg = JSON.parse(readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'))
-    return pkg.inihomeApp === 'partner' || pkg.inihomeApp === 'customer' ? pkg.inihomeApp : null
-  } catch {
-    return null
-  }
-}
-const envKind = process.env.INIHOME_APP === 'partner' ? 'partner' : process.env.INIHOME_APP === 'customer' ? 'customer' : null
-const APP_KIND: AppKind = (app.isPackaged ? readPackagedKind() : null) ?? envKind ?? 'customer'
+// ---- this build is the Customer app only -----------------------------------
+// The Partner app is not part of this branch. It is maintained separately.
+const APP_KIND: AppKind = 'customer'
 const DEV_URL = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
 
-// Each app keeps its own browser profile so the two can run side by side.
-app.setName(APP_KIND === 'customer' ? 'INIHOME Customer' : 'INIHOME Partner')
+app.setName('INIHOME Customer')
 app.setPath('userData', path.join(app.getPath('appData'), `inihome-workflow-demo-${APP_KIND}`))
 
 // ---- where is the data file? ---------------------------------------------
@@ -41,9 +28,9 @@ function dataDir(): string {
 }
 
 // ---- demo file or workflow service? ----------------------------------------
-// INIHOME_BACKEND_URL set  -> integrated mode: task state comes only from the Python
-//                             workflow service (for example http://127.0.0.1:8000).
-// not set                  -> demo mode: the shared JSON file and the TypeScript engine.
+// INIHOME_BACKEND_URL set -> integrated mode: task state comes only from the Python
+//                            workflow service (for example http://127.0.0.1:8000).
+// not set                 -> demo mode: a local JSON file and the TypeScript engine.
 // The address stays in this process. The windows get data only through the preload API.
 function backendUrl(): string | null {
   const raw = process.env.INIHOME_BACKEND_URL?.trim()
@@ -59,7 +46,7 @@ function backendUrl(): string | null {
 }
 const BACKEND_URL = backendUrl()
 const store: Store | BackendStore = BACKEND_URL
-  ? new BackendStore(dataDir(), APP_KIND, BACKEND_URL, Number(process.env.INIHOME_BACKEND_POLL_MS) || 2000)
+  ? new BackendStore(dataDir(), BACKEND_URL, Number(process.env.INIHOME_BACKEND_POLL_MS) || 2000)
   : new Store(dataDir(), APP_KIND)
 console.log(BACKEND_URL ? `[main] integrated mode, workflow service at ${BACKEND_URL}` : '[main] demo mode, data file ' + store.file)
 let win: BrowserWindow | null = null
@@ -97,17 +84,16 @@ async function readLibrary(): Promise<LibraryItem[]> {
 }
 
 function pageUrl(): { url?: string; file?: string } {
-  const page = `${APP_KIND}.html`
+  const page = 'customer.html'
   if (DEV_URL) return { url: `${DEV_URL}/${page}` }
   return { file: path.join(__dirname, '../renderer', page) }
 }
 
 function createWindow(): void {
-  const customer = APP_KIND === 'customer'
   win = new BrowserWindow({
-    width: customer ? 430 : 480,
+    width: 430,
     height: 860,
-    x: customer ? 60 : 540,
+    x: 60,
     y: 40,
     minWidth: 340,
     minHeight: 520,
@@ -120,9 +106,8 @@ function createWindow(): void {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
-      // both windows stay live during a side-by-side demo, even when one is behind the other
-      backgroundThrottling: false,
-      additionalArguments: [`--inihome-app=${APP_KIND}`]
+      // the window keeps polling and refreshing when it is behind another window
+      backgroundThrottling: false
     }
   })
   win.once('ready-to-show', () => win?.show())
@@ -221,16 +206,6 @@ function registerApi(): void {
   })
 }
 
-/** In development one command starts both apps: the customer app launches the partner app. */
-function startPartnerInDev(): void {
-  if (app.isPackaged || APP_KIND !== 'customer' || process.env.INIHOME_SOLO || envKind === 'customer') return
-  const child = spawn(process.execPath, process.argv.slice(1), {
-    env: { ...process.env, INIHOME_APP: 'partner' },
-    stdio: 'inherit'
-  })
-  app.on('before-quit', () => child.kill())
-}
-
 app.on('window-all-closed', () => app.quit())
 
 void app.whenReady().then(async () => {
@@ -252,7 +227,6 @@ void app.whenReady().then(async () => {
   registerApi()
   createWindow()
   store.watch((data) => win?.webContents.send('data:changed', data))
-  startPartnerInDev()
 })
 
 app.on('will-quit', () => store.stop())

@@ -33,7 +33,8 @@ export function customerBuckets(data: WorkflowData, project: Project): CustomerB
   return {
     // integrated mode: a to-do the customer started but did not finish is still theirs to finish
     todos: project.tasks.filter((x) => x.actor_role === 'customer' && (x.state === 'ready' || (!!x.backend && x.state === 'in_progress'))).sort(byDue),
-    inProgress: project.tasks.filter((x) => x.actor_role !== 'customer' && active.includes(x.state)).sort(inOrder),
+    // integrated mode: a to-do the customer sent for approval stays visible while it waits
+    inProgress: project.tasks.filter((x) => (x.actor_role !== 'customer' ? active.includes(x.state) : !!x.backend && x.state === 'awaiting_review')).sort(inOrder),
     coming: project.tasks.filter((x) => x.state === 'pending' && project.roadmap_progress[x.step_id] === 'next').sort(inOrder).slice(0, 5)
   }
 }

@@ -2,6 +2,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { BackendLink, Project, Task } from '@shared/types'
 import { t } from '@shared/strings'
+import { roleLabel } from '@shared/backend/mapping'
 import { useStore } from '../store'
 import { port } from '../port'
 import { Field } from './kit'
@@ -12,6 +13,16 @@ import { ago } from './format'
 export function useBackend(): BackendLink | null {
   const { data } = useStore()
   return data?.meta.backend ?? null
+}
+
+/** Label of a task state. The service's "pending approval" is not the demo's "waiting for inspection". */
+export function stateText(state: string, integrated: boolean): string {
+  return integrated && state === 'awaiting_review' ? t('backend.state.awaiting_review') : t(`state.${state}`)
+}
+
+/** Who a step belongs to when it is not the customer's: the workbook role, as the service names it. */
+export function otherRoleText(task: Task): string {
+  return roleLabel(task.backend?.role_id ?? null) || t('backend.task.other_role')
 }
 
 const rupees = (value: string): string => {
@@ -76,11 +87,13 @@ export function BackendSummary({ project }: { project: Project }): ReactNode {
   const { now } = useStore()
   const d = project.backend?.dashboard
   if (!d) return null
+  // no budget was given: the service holds 0, so "over budget" and a balance would mislead
+  const hasBudget = Number(d.total_budget) > 0
   return (
     <section className="card stack" aria-label={t('backend.summary.title')}>
       <div className="section-head" style={{ marginBottom: 0 }}>
         <h2>{t('backend.summary.title')}</h2>
-        {d.is_over_budget && <span className="chip blocked">{t('backend.summary.over_budget')}</span>}
+        {hasBudget && d.is_over_budget && <span className="chip blocked">{t('backend.summary.over_budget')}</span>}
       </div>
       <div className="strong">{t('backend.summary.progress', { done: d.closed_tasks, total: d.applicable_tasks, percent: Number(d.percent_complete) })}</div>
       <div className="row wrap" style={{ gap: 6 }}>
@@ -90,13 +103,13 @@ export function BackendSummary({ project }: { project: Project }): ReactNode {
       </div>
       <dl className="facts">
         <dt>{t('backend.summary.budget')}</dt>
-        <dd>{Number(d.total_budget) > 0 ? rupees(d.total_budget) : t('common.not_set')}</dd>
+        <dd>{hasBudget ? rupees(d.total_budget) : t('common.not_set')}</dd>
         <dt>{t('backend.summary.estimated')}</dt>
         <dd>{Number(d.total_estimated_cost) > 0 ? rupees(d.total_estimated_cost) : t('common.not_set')}</dd>
         <dt>{t('backend.summary.spent')}</dt>
         <dd>{rupees(d.total_spent)}</dd>
         <dt>{t('backend.summary.balance')}</dt>
-        <dd>{rupees(d.remaining_balance)}</dd>
+        <dd>{hasBudget ? rupees(d.remaining_balance) : t('common.not_set')}</dd>
         <dt>{t('backend.summary.days_left')}</dt>
         <dd>{Number(d.remaining_days)}</dd>
       </dl>
@@ -114,12 +127,16 @@ export function BackendTaskFacts({ task }: { task: Task }): ReactNode {
       {info.approval_required && task.state !== 'done' && <div className="banner info"><Icon name="check" /><div>{t(task.state === 'awaiting_review' ? 'backend.task.waiting_approval' : 'backend.task.approval_needed')}</div></div>}
       {info.is_hard_stop && task.state !== 'done' && <div className="banner warn"><Icon name="alert" /><div>{t('backend.task.hard_stop')}</div></div>}
       <dl className="facts">
-        <dt>{t('backend.task.role')}</dt>
-        <dd>{info.role_id ?? t('common.not_set')}</dd>
         <dt>{t('backend.task.status')}</dt>
-        <dd>{info.status}{info.status_reason ? ` (${info.status_reason})` : ''}</dd>
-        <dt>{t('backend.task.spent')}</dt>
-        <dd>{rupees(info.actual_spent)}</dd>
+        <dd>{stateText(task.state, true)}</dd>
+        <dt>{t('backend.task.done_by')}</dt>
+        <dd>{task.actor_role === 'customer' ? t('backend.task.you') : otherRoleText(task)}</dd>
+        {Number(info.actual_spent) > 0 && (
+          <>
+            <dt>{t('backend.task.spent')}</dt>
+            <dd>{rupees(info.actual_spent)}</dd>
+          </>
+        )}
       </dl>
       {info.documents.length > 0 && (
         <div>
@@ -144,7 +161,8 @@ export function ExpenseForm({ project, task, by }: { project: Project; task: Tas
   const [amount, setAmount] = useState('')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
-  if (!task.backend || task.state === 'cancelled') return null
+  // only on the customer's own to-dos; the adapter refuses anything else as well
+  if (!task.backend || task.state === 'cancelled' || task.actor_role !== 'customer') return null
   if (!open) {
     return (
       <button className="btn outline block" onClick={() => setOpen(true)}>

@@ -561,9 +561,7 @@ export type Action =
     }
   | { type: 'catalogue.remove'; vendor_id: string; item_id: string }
   | { type: 'notification.read'; ids: string[] }
-  // ---- integrated mode only: these map to workflow service calls ----
-  /** approve a task that is waiting for approval (service action COMPLETE on PENDING_APPROVAL) */
-  | { type: 'task.approve'; project_id: string; task_id: string; by: string; note?: string }
+  // ---- integrated mode only (Customer app): maps to a workflow service call ----
   /** record money spent on a task (POST /instances/{id}/expenses) */
   | { type: 'expense.add'; project_id: string; task_id: string; amount: string; description?: string; by: string }
 

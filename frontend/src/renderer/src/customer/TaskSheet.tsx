@@ -15,7 +15,7 @@ import type { Nav } from './App'
 import { personOn } from './Tracks'
 import { CatalogueSheet, filtersFromVoice, loadLibrary, type CatalogueStart } from './Catalogue'
 import { DelegateSheet } from './Family'
-import { BackendTaskFacts, ExpenseForm } from '@ui/Backend'
+import { BackendTaskFacts, ExpenseForm, otherRoleText, stateText } from '@ui/Backend'
 
 const ACTION_LABEL: Record<string, string> = {
   approval: 'customer.todo.approve',
@@ -49,6 +49,8 @@ export function TaskSheet({ project, task, viewer, language, nav, onClose }: { p
   const integrated = !!data?.meta.backend
   // integrated mode: a to-do the customer already started can still be finished
   const canAct = mine && (task.state === 'ready' || (integrated && task.state === 'in_progress')) && allowed
+  // integrated mode: the service finishes this to-do only after an approval
+  const needsApproval = integrated && !!task.backend?.approval_required
   const choices = (step?.options ?? []).map((o) => lt(o))
   const needsChoice = task.kind === 'choice' && choices.length > 0
 
@@ -89,7 +91,7 @@ export function TaskSheet({ project, task, viewer, language, nav, onClose }: { p
     setBusy(true)
     const result = await dispatch(
       { type: 'todo.complete', project_id: project.id, task_id: task.id, choice: choice || undefined, note: note || undefined, voice: voice || undefined, by: viewer.id },
-      t('customer.todo.done', { title })
+      t(needsApproval ? 'backend.todo.submitted' : 'customer.todo.done', { title })
     )
     setBusy(false)
     if (result.ok) {
@@ -137,7 +139,7 @@ export function TaskSheet({ project, task, viewer, language, nav, onClose }: { p
     <Sheet title={title} onClose={onClose}>
       <div className="row wrap" style={{ gap: 6 }}>
         <Art name={task.kind} size={34} />
-        <span className={`chip ${task.rework_of ? 'blocked' : status}`}>{t(`state.${task.state}`)}</span>
+        <span className={`chip ${task.rework_of ? 'blocked' : status}`}>{stateText(task.state, integrated)}</span>
         {task.state !== 'done' && task.when.due && <span className={`chip ${due.tone}`}>{due.text}</span>}
         <span className="chip">{t(`kind.${task.kind}`)}</span>
       </div>
@@ -174,7 +176,7 @@ export function TaskSheet({ project, task, viewer, language, nav, onClose }: { p
 
       {canAct && (
         <div className="stack">
-          <p>{t(`customer.todo.explain.${task.kind}`)}</p>
+          <p>{needsApproval ? t('backend.todo.explain_approval') : integrated && task.kind === 'document' ? t('backend.todo.explain_document') : t(`customer.todo.explain.${task.kind}`)}</p>
           {task.kind === 'payment' && (
             <dl className="facts">
               <dt>{t('customer.todo.amount')}</dt>
@@ -183,7 +185,7 @@ export function TaskSheet({ project, task, viewer, language, nav, onClose }: { p
           )}
 
           {(task.kind === 'choice' || task.kind === 'document') && (
-            <VoiceBar language={language} hint={t(`customer.todo.voice_hint.${task.kind}`)} onResult={(text, path) => void onVoice(text, path)} />
+            <VoiceBar language={language} hint={integrated ? t('backend.todo.voice_hint') : t(`customer.todo.voice_hint.${task.kind}`)} onResult={(text, path) => void onVoice(text, path)} />
           )}
           {heard && needsChoice && !choice && <Missing keys={['choice']} />}
 
@@ -232,7 +234,7 @@ export function TaskSheet({ project, task, viewer, language, nav, onClose }: { p
 
           <button className="btn primary block" disabled={busy || (needsChoice && !choice)} onClick={() => void complete()}>
             <Icon name="check" />
-            {t(ACTION_LABEL[task.kind] ?? 'customer.todo.approve')}
+            {t(needsApproval ? 'backend.todo.submit' : (ACTION_LABEL[task.kind] ?? 'customer.todo.approve'))}
           </button>
 
           {canDelegate && !handedTo && (
@@ -250,8 +252,8 @@ export function TaskSheet({ project, task, viewer, language, nav, onClose }: { p
       <div className="who-card">
         {person ? <Avatar id={person.id} name={person.name} role={person.role} size={52} /> : <NoAvatar size={52} />}
         <div className="grow">
-          <div className="strong">{person ? (person.role === 'customer' && !viewer.member ? t('customer.home.you') : person.name) : t('customer.roadmap.not_assigned')}</div>
-          <div className="small">{person ? person.sub : t(`role.${task.actor_role}`)}</div>
+          <div className="strong">{person ? (person.role === 'customer' && !viewer.member ? t('customer.home.you') : person.name) : task.backend ? t('backend.task.role_does_it', { role: otherRoleText(task) }) : t('customer.roadmap.not_assigned')}</div>
+          <div className="small">{person ? person.sub : task.backend ? t('backend.task.no_person') : t(`role.${task.actor_role}`)}</div>
         </div>
       </div>
       <div className="fact-rows">
@@ -350,8 +352,9 @@ export function TaskSheet({ project, task, viewer, language, nav, onClose }: { p
           <ul className="timeline">
             {task.history.slice(-4).reverse().map((h, i) => (
               <li key={i}>
-                <span className="strong">{t(`state.${h.to}`)}</span>, {ago(h.at, now)}
-                {h.note ? <div>{h.note}</div> : null}
+                <span className="strong">{stateText(h.to, integrated)}</span>, {ago(h.at, now)}
+                {/* integrated mode: the service's own event codes (CREATED, UNLOCKED) are not notes from a person */}
+                {h.note && !(integrated && /^[A-Z][A-Z_]*$/.test(h.note)) ? <div>{h.note}</div> : null}
               </li>
             ))}
           </ul>
