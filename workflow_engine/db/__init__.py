@@ -6,6 +6,7 @@ from .models import (
     ExternalActionRow,
     StatusHistoryRow,
     TaskInstanceRow,
+    WaiverApprovalRow,
     WorkflowInstanceRow,
 )
 from .repository import (
@@ -17,6 +18,8 @@ from .repository import (
     InstanceNotFoundError,
     PersistenceError,
     StoredDataError,
+    WaiverApprovalExistsError,
+    WaiverApprovalRecord,
     WorkflowRepository,
     make_engine,
 )
@@ -35,6 +38,9 @@ __all__ = [
     "StatusHistoryRow",
     "StoredDataError",
     "TaskInstanceRow",
+    "WaiverApprovalExistsError",
+    "WaiverApprovalRecord",
+    "WaiverApprovalRow",
     "WorkflowInstanceRow",
     "WorkflowRepository",
     "make_engine",

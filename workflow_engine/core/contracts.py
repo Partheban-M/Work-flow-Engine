@@ -1220,6 +1220,21 @@ class WorkflowDefinition(FrozenModel):
             return roles - given
         return frozenset() if roles & given else roles
 
+    def waiver_requirement(self, task_id: str) -> str:
+        """What a waiver of ``task_id`` needs, as one comparable string
+        (``ALL_REQUIRED:R_A,R_B`` / ``ANY_ONE:R_A,R_B`` / ``""`` when no role is listed).
+
+        A recorded approval keeps the string it was given under; when the workbook's
+        waiver roles or mode change, the strings differ and the old approval no longer
+        counts. Reads the same rows as :meth:`waiver_roles_missing`.
+        """
+        rows = [w for w in self.hard_stop_waiver_roles if w.task_id == task_id]
+        if not rows:
+            return ""
+        all_required = any((w.approval_mode or "").strip().upper() == "ALL_REQUIRED" for w in rows)
+        roles = ",".join(sorted({w.role_id for w in rows}))
+        return f"{'ALL_REQUIRED' if all_required else 'ANY_ONE'}:{roles}"
+
     def exceptions_for(self, task_id: str) -> tuple[TaskExceptionSpec, ...]:
         return tuple(e for e in self.task_exceptions if e.task_id == task_id)
 

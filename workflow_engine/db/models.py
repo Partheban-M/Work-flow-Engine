@@ -187,3 +187,41 @@ class ExternalActionRow(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime)
     completed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     completed_by_user_id: Mapped[str | None] = mapped_column(String(128))
+
+
+class WaiverApprovalRow(Base):
+    """History of waiver approvals: one role's approval to waive one task instance.
+
+    A record, not a standing permission. Each row keeps the task version and the waiver
+    requirement it was given under and is ``ACTIVE`` only until it is used
+    (``CONSUMED``) or stops matching the task (``INVALIDATED``); rows are never deleted.
+    Nothing writes this table over HTTP: recording an approval needs an authenticated
+    identity, which the service does not have yet (see ``api/waiver_history.py``).
+
+    ``instance_key`` is ``""`` for a task without repeats. The table name and the first
+    eight columns are Developer 2's (commit 0ce4de4); the last five were added so that a
+    stored approval cannot be reused. A row without them (written by that commit's
+    unauthenticated endpoint) has ``status`` NULL and never counts.
+    """
+
+    __tablename__ = "waiver_approvals"
+    __table_args__ = (Index("ix_waiver_approvals_target", "instance_id", "task_id"),)
+
+    waiver_approval_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    instance_id: Mapped[str] = mapped_column(
+        ForeignKey("workflow_instances.instance_id", ondelete="CASCADE"), index=True
+    )
+    task_id: Mapped[str] = mapped_column(String(64))
+    instance_key: Mapped[str] = mapped_column(String(64), default="")
+    role_id: Mapped[str] = mapped_column(String(64))
+    approved_by_user_id: Mapped[str | None] = mapped_column(String(128))
+    note: Mapped[str | None] = mapped_column(Text)
+    approved_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    #: ``TaskInstanceState.version_no`` when approved; a reopened / retried task has a new one
+    task_version_no: Mapped[int | None] = mapped_column(Integer)
+    #: ``WorkflowDefinition.waiver_requirement`` when approved
+    requirement: Mapped[str | None] = mapped_column(Text)
+    #: ACTIVE, CONSUMED or INVALIDATED
+    status: Mapped[str | None] = mapped_column(String(16))
+    closed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    closed_reason: Mapped[str | None] = mapped_column(String(64))

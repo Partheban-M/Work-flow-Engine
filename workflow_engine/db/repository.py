@@ -36,6 +36,7 @@ from workflow_engine.core import (
 )
 
 from .models import (
+    WaiverApprovalRow,
     Base,
     ExpenseRow,
     ExternalActionRow,
@@ -65,6 +66,12 @@ class DatabaseBusyError(ConcurrencyError):
     """A lock wait, deadlock or serialization failure. Retry."""
 
     code = "DATABASE_BUSY"
+
+
+class WaiverApprovalExistsError(ConcurrencyError):
+    """The role already has an open approval for this task instance."""
+
+    code = "WAIVER_APPROVAL_EXISTS"
 
 
 class PersistenceError(RuntimeError):
@@ -141,6 +148,14 @@ class StoredDataError(RuntimeError):
 #: additive columns of tables that ``create_all`` may find already created by an older build
 _ADDED_COLUMNS: dict[str, dict[str, str]] = {
     "expenses": {"instance_key": "VARCHAR(64)", "idempotency_key": "VARCHAR(128)"},
+    # a waiver_approvals table made by commit 0ce4de4 lacks the columns that stop reuse
+    "waiver_approvals": {
+        "task_version_no": "INTEGER",
+        "requirement": "TEXT",
+        "status": "VARCHAR(16)",
+        "closed_at": "DATETIME",
+        "closed_reason": "VARCHAR(64)",
+    },
 }
 
 
@@ -214,6 +229,43 @@ class ExternalActionRecord:
     completed_at: datetime | None
     completed_by_user_id: str | None
     action: ExternalAction
+
+
+@dataclass(frozen=True)
+class WaiverApprovalRecord:
+    """One row of the waiver approval history (see :class:`WaiverApprovalRow`)."""
+
+    waiver_approval_id: int
+    instance_id: str
+    task_id: str
+    instance_key: str | None
+    role_id: str
+    approved_by_user_id: str | None
+    note: str | None
+    approved_at: datetime
+    task_version_no: int | None
+    requirement: str | None
+    status: str | None
+    closed_at: datetime | None
+    closed_reason: str | None
+
+
+def _waiver_record(row: WaiverApprovalRow) -> WaiverApprovalRecord:
+    return WaiverApprovalRecord(
+        waiver_approval_id=row.waiver_approval_id,
+        instance_id=row.instance_id,
+        task_id=row.task_id,
+        instance_key=row.instance_key or None,
+        role_id=row.role_id,
+        approved_by_user_id=row.approved_by_user_id,
+        note=row.note,
+        approved_at=row.approved_at,
+        task_version_no=row.task_version_no,
+        requirement=row.requirement,
+        status=row.status,
+        closed_at=row.closed_at,
+        closed_reason=row.closed_reason,
+    )
 
 
 def _external_record(row: ExternalActionRow) -> ExternalActionRecord:
@@ -370,6 +422,106 @@ class WorkflowRepository:
             )
         )
         return None if row is None else _contract(ExpenseEntry, row)
+
+    # ------------------------------------------------------ waiver approval history
+    # Used only by ``api/waiver_history.py``. No HTTP endpoint reaches these methods.
+    @_db_errors
+    def add_waiver_approval(
+        self,
+        *,
+        instance_id: str,
+        task_id: str,
+        instance_key: str | None,
+        role_id: str,
+        approved_by_user_id: str,
+        approved_at: datetime,
+        task_version_no: int,
+        requirement: str,
+        note: str | None = None,
+    ) -> WaiverApprovalRecord:
+        """Add an ACTIVE approval; :class:`WaiverApprovalExistsError` if the role already
+        has one open for this task instance. Closed rows stay as history."""
+        duplicate = WaiverApprovalExistsError(
+            f"Role {role_id} already has an open approval for the waiver of {task_id}"
+        )
+        try:
+            with self._sessions.begin() as s:
+                self._instance_row(s, instance_id)
+                open_row = s.scalar(
+                    select(WaiverApprovalRow.waiver_approval_id).where(
+                        WaiverApprovalRow.instance_id == instance_id,
+                        WaiverApprovalRow.task_id == task_id,
+                        WaiverApprovalRow.instance_key == (instance_key or ""),
+                        WaiverApprovalRow.role_id == role_id,
+                        WaiverApprovalRow.status == "ACTIVE",
+                    )
+                )
+                if open_row is not None:
+                    raise duplicate
+                row = WaiverApprovalRow(
+                    instance_id=instance_id,
+                    task_id=task_id,
+                    instance_key=instance_key or "",
+                    role_id=role_id,
+                    approved_by_user_id=approved_by_user_id,
+                    note=note,
+                    approved_at=approved_at,
+                    task_version_no=task_version_no,
+                    requirement=requirement,
+                    status="ACTIVE",
+                )
+                s.add(row)
+                s.flush()
+                return _waiver_record(row)
+        except IntegrityError as exc:
+            # a database made by commit 0ce4de4 still has its one-row-per-role constraint
+            raise duplicate from exc
+
+    @_db_errors
+    def waiver_approvals(
+        self,
+        instance_id: str,
+        task_id: str | None = None,
+        instance_key: str | None = None,
+        *,
+        status: str | None = None,
+    ) -> list[WaiverApprovalRecord]:
+        """The approval history of a case, oldest first; with ``task_id``, of one task
+        instance; with ``status``, only rows in that state."""
+        with self._sessions() as s:
+            self._instance_row(s, instance_id)
+            q = (
+                select(WaiverApprovalRow)
+                .where(WaiverApprovalRow.instance_id == instance_id)
+                .order_by(WaiverApprovalRow.waiver_approval_id)
+            )
+            if task_id is not None:
+                q = q.where(
+                    WaiverApprovalRow.task_id == task_id,
+                    WaiverApprovalRow.instance_key == (instance_key or ""),
+                )
+            if status is not None:
+                q = q.where(WaiverApprovalRow.status == status)
+            return [_waiver_record(r) for r in s.scalars(q)]
+
+    @_db_errors
+    def close_waiver_approvals(
+        self, approval_ids: list[int], *, status: str, reason: str, closed_at: datetime
+    ) -> int:
+        """Mark ACTIVE approvals CONSUMED / INVALIDATED. Rows already closed are left as
+        they are; nothing is deleted. Returns the number of rows closed."""
+        if not approval_ids:
+            return 0
+        with self._sessions.begin() as s:
+            result = s.execute(
+                update(WaiverApprovalRow)
+                .where(
+                    WaiverApprovalRow.waiver_approval_id.in_(approval_ids),
+                    WaiverApprovalRow.status == "ACTIVE",
+                )
+                .values(status=status, closed_reason=reason, closed_at=closed_at)
+            )
+            return int(result.rowcount or 0)
 
     @_db_errors
     def complete_external_action(

@@ -127,6 +127,21 @@ class ExpenseBody(BaseModel):
     idempotency_key: IdempotencyKey | None = None
 
 
+class ExpenseListItem(BaseModel):
+    """One ledger entry as listed by ``GET /instances/{id}/expenses`` (from Developer 2's
+    commit 0ce4de4, on the candidate's storage). Money is a string with two decimals."""
+
+    expense_id: str
+    instance_id: str
+    task_id: str
+    #: unit of a repeated task (``floor_2``); null for a task that is not repeated
+    instance_key: str | None = None
+    amount: Money
+    category: str | None = None
+    description: str | None = None
+    recorded_at: datetime
+
+
 class RequiredVariable(BaseModel):
     """A context variable the workflow needs when a case is created
     (``condition_variables.is_required`` without a default)."""
@@ -440,6 +455,16 @@ def create_app(
                 )
             fields["idempotency_key"] = idempotency_key
         return service.add_expense(instance_id, **fields)
+
+    @app.get("/instances/{instance_id}/expenses", response_model=list[ExpenseListItem])
+    def list_expenses(instance_id: str) -> list[ExpenseListItem]:
+        """The expenses recorded on one case. Like every other read here it is open to
+        any caller who knows the instance id: there is no login, so no customer
+        isolation. The client retry key is not returned."""
+        return [
+            ExpenseListItem.model_validate(e, from_attributes=True)
+            for e in service.expenses(instance_id)
+        ]
 
     @app.get("/instances/{instance_id}/external-actions", response_model=list[ExternalActionOut])
     def external_actions(

@@ -226,6 +226,12 @@ class WorkflowService:
         self.repo.save_transition(result)
         return result
 
+    def expenses(self, instance_id: str) -> list[ExpenseEntry]:
+        """The expense ledger of a case, oldest first. Each entry names its task and, for
+        a repeated task, the unit (``instance_key``)."""
+        self.repo.load(instance_id)  # InstanceNotFoundError if unknown
+        return self.repo.expenses(instance_id)
+
     def apply(self, instance_id: str, request: ActionRequest) -> TransitionResult:
         inst, tasks, row_version = self.repo.load(instance_id)
         result = apply_action(self._definition_for(inst), inst, tasks, request, self.clock)
