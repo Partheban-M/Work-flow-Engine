@@ -1116,6 +1116,92 @@ class TestExceptions:
         flow.do("COMPLETE", "C01.03", context_updates={"docs": {"plan_sanctioned": True}})
         assert flow.st("C01.06") == (NS, READY)
 
+    # -- D1-2: RESOLVE_EXCEPTION is offered only when it can succeed -------------------
+
+    def test_resolve_not_offered_while_handler_unfinished(self, flow: Flow) -> None:
+        self._plan_pending(flow)
+        flow.do("FAIL", "C01.03", outcome_code="PLAN_REJECTED")  # handler C01.04
+        plan = flow.t("C01.03")
+        actions = allowed_actions(flow.d, flow.r.instance_state, plan, flow.tasks)
+        assert TaskAction.RESOLVE_EXCEPTION not in actions
+        with pytest.raises(InvalidTransitionError, match="Handler task C01.04"):
+            flow.do("RESOLVE_EXCEPTION", "C01.03")  # the engine agrees
+        flow.do("START", "C01.04")  # handler in progress: still not offered
+        plan = flow.t("C01.03")
+        assert TaskAction.RESOLVE_EXCEPTION not in allowed_actions(
+            flow.d, flow.r.instance_state, plan, flow.tasks
+        )
+
+    def test_resolve_offered_once_handler_completed(self, flow: Flow) -> None:
+        # MISSING_DOCS escalates with a handler that is completed out of band: build that
+        # state by finishing C01.04 while C01.03 is still REMEDIATING on PLAN_REJECTED
+        self._plan_pending(flow)
+        flow.do("FAIL", "C01.03", outcome_code="PLAN_REJECTED")
+        handler_done = [
+            t.model_copy(update={"status": TaskStatus.COMPLETED, "status_reason": "COMPLETED"})
+            if t.task_id == "C01.04"
+            else t
+            for t in flow.tasks
+        ]
+        plan = flow.t("C01.03")
+        assert plan.status is TaskStatus.REMEDIATING
+        actions = allowed_actions(flow.d, flow.r.instance_state, plan, handler_done)
+        assert TaskAction.RESOLVE_EXCEPTION in actions
+        result = apply_action(
+            flow.d,
+            flow.r.instance_state,
+            handler_done,
+            ActionRequest(action="RESOLVE_EXCEPTION", task_id="C01.03"),
+            flow.clock,
+        )
+        assert result.task("C01.03").status is TaskStatus.IN_PROGRESS
+
+    def test_resolve_offered_when_no_handler(self, flow: Flow) -> None:
+        self._plan_pending(flow)
+        flow.do("FAIL", "C01.03", outcome_code="MISSING_DOCS")  # no handler task
+        plan = flow.t("C01.03")
+        assert TaskAction.RESOLVE_EXCEPTION in allowed_actions(
+            flow.d, flow.r.instance_state, plan, flow.tasks
+        )
+        flow.do("RESOLVE_EXCEPTION", "C01.03")
+        assert flow.st("C01.03") == (IP, "RESUMED")
+
+    def test_resolve_not_offered_when_the_handler_cannot_be_inspected(self, flow: Flow) -> None:
+        """Fail closed (owner decision, replaces the earlier "keeps old signature" test):
+        without the case's task list, or with a list that does not hold the handler task,
+        RESOLVE_EXCEPTION is not offered, because the engine might refuse it."""
+        self._plan_pending(flow)
+        flow.do("FAIL", "C01.03", outcome_code="PLAN_REJECTED")  # handler C01.04
+        plan = flow.t("C01.03")
+        inst = flow.r.instance_state
+        assert TaskAction.RESOLVE_EXCEPTION not in allowed_actions(flow.d, inst, plan)
+        assert TaskAction.RESOLVE_EXCEPTION not in allowed_actions(flow.d, inst, plan, [])
+        assert TaskAction.RESOLVE_EXCEPTION not in allowed_actions(flow.d, inst, plan, [plan])
+        without_handler = [t for t in flow.tasks if t.task_id != "C01.04"]
+        assert TaskAction.RESOLVE_EXCEPTION not in allowed_actions(
+            flow.d, inst, plan, without_handler
+        )
+        # even a finished handler does not help when the list given does not show it
+        handler_done = [
+            t.model_copy(update={"status": TaskStatus.COMPLETED, "status_reason": "COMPLETED"})
+            if t.task_id == "C01.04"
+            else t
+            for t in flow.tasks
+        ]
+        assert TaskAction.RESOLVE_EXCEPTION in allowed_actions(flow.d, inst, plan, handler_done)
+        assert TaskAction.RESOLVE_EXCEPTION not in allowed_actions(
+            flow.d, inst, plan, [t for t in handler_done if t.task_id != "C01.04"]
+        )
+
+    def test_resolve_offered_without_a_list_when_there_is_no_handler(self, flow: Flow) -> None:
+        """An exception that names no handler task has nothing to inspect: offered."""
+        self._plan_pending(flow)
+        flow.do("FAIL", "C01.03", outcome_code="MISSING_DOCS")
+        plan = flow.t("C01.03")
+        assert TaskAction.RESOLVE_EXCEPTION in allowed_actions(flow.d, flow.r.instance_state, plan)
+        flow.do("RESOLVE_EXCEPTION", "C01.03")
+        assert flow.st("C01.03") == (IP, "RESUMED")
+
     def test_ex_f_handler_reused_creates_new_version(self, flow: Flow) -> None:
         self._plan_pending(flow)
         flow.do("FAIL", "C01.03", outcome_code="PLAN_REJECTED")
@@ -1560,7 +1646,9 @@ class TestHelpers:
         flow.do("SUBMIT_FOR_APPROVAL", "C01.03")
         assert self._actions(flow, "C01.03") == (A.COMPLETE, A.FAIL)
         flow.do("FAIL", "C01.03", outcome_code="PLAN_REJECTED")
-        assert self._actions(flow, "C01.03") == (A.RESOLVE_EXCEPTION,)
+        # handler C01.04 is open: not offered with the list, nor (fail closed) without it
+        assert self._actions(flow, "C01.03") == ()
+        assert allowed_actions(flow.d, flow.r.instance_state, flow.t("C01.03"), flow.tasks) == ()
         flow.do("CANCEL")
         assert self._actions(flow, "C01.04") == ()
 
@@ -2154,3 +2242,144 @@ class TestV3ExceptionAndCloseActions:
         assert f.case is InstanceStatus.ACTIVE
         assert f.st("C01.08") == (DONE, "COMPLETED")
         assert f.st("C01.02") == (DONE, "CLOSE_INSTANCE:OR_CLOSE_T")
+
+
+# ======================================================================================
+# Integration review: variant stored at init, num_floors expands PER_FLOOR only
+# ======================================================================================
+
+
+def _routed_newres(**overrides: Any) -> WorkflowDefinition:
+    """NEWRES with the v3 approval routes: ROUTE_D is the ``default`` fallback and
+    C01.08 only applies to routes B/C/D (like C05.03 in the workbook)."""
+    routes = ("ROUTE_A", "ROUTE_B", "ROUTE_C", "ROUTE_D")
+    return build_newres(
+        workflow=NEWRES.workflow.model_copy(
+            update={"variant_group": "APPROVAL_ROUTE", "variant_variable": "project.approval_route"}
+        ),
+        variants=tuple(
+            VariantSpec(
+                **NR,
+                variant_group="APPROVAL_ROUTE",
+                variant_code=code,
+                variant_name=code,
+                selection_rule=(
+                    "self_cert_eligible = true"
+                    if code == "ROUTE_A"
+                    else "default (no earlier variant matched)"
+                    if code == "ROUTE_D"
+                    else f'project.approval_route EQ "{code}"'
+                ),
+                selection_priority=i,
+            )
+            for i, code in enumerate(routes, start=1)
+        ),
+        condition_variables=(
+            *NEWRES.condition_variables,
+            ConditionVariableSpec(
+                variable_name="project.approval_route",
+                data_type="ENUM",
+                allowed_values=str(list(routes)).replace("'", '"'),
+            ),
+            ConditionVariableSpec(variable_name="self_cert_eligible", data_type="BOOLEAN"),
+        ),
+        applicability_rules=(
+            *NEWRES.applicability_rules,
+            ApplicabilityRuleSpec(
+                **NR,
+                rule_id="AR_ROUTE_BCD",
+                condition_variable="project.approval_route",
+                operator="IN",
+                condition_value='["ROUTE_B", "ROUTE_C", "ROUTE_D"]',
+                target_task_id="C01.08",
+            ),
+        ),
+        **overrides,
+    )
+
+
+class TestVariantStoredAtInit:
+    def test_default_route_is_stored_in_variant_variable(self) -> None:
+        f = Flow(_routed_newres(), nr_context())
+        assert f.r.instance_state.variant_code == "ROUTE_D"
+        assert f.ctx["project"]["approval_route"] == "ROUTE_D"
+        assert f.st("C01.08")[0] is NS  # route-gated task applicable, not NOT_APPLICABLE
+
+    def test_selected_route_is_stored(self) -> None:
+        f = Flow(_routed_newres(), nr_context(self_cert_eligible=True))
+        assert f.r.instance_state.variant_code == "ROUTE_A"
+        assert f.ctx["project"]["approval_route"] == "ROUTE_A"
+        assert f.st("C01.08")[0] is NA
+
+    def test_explicit_context_value_is_kept(self) -> None:
+        f = Flow(_routed_newres(), nr_context(project={"approval_route": "ROUTE_B"}))
+        assert f.r.instance_state.variant_code == "ROUTE_B"
+        assert f.ctx["project"]["approval_route"] == "ROUTE_B"
+
+    def test_code_outside_allowed_values_not_written(self) -> None:
+        f = Flow(_routed_newres(), nr_context(), variant_code="ROUTE_C")
+        assert f.ctx["project"]["approval_route"] == "ROUTE_C"
+        # a variant code the variable cannot hold leaves the context untouched
+        d = _routed_newres()
+        d2 = build_newres(
+            workflow=d.workflow,
+            variants=(
+                *d.variants,
+                VariantSpec(
+                    **NR, variant_group="APPROVAL_ROUTE", variant_code="ROUTE_X", variant_name="X"
+                ),
+            ),
+            condition_variables=d.condition_variables,
+            applicability_rules=d.applicability_rules,
+        )
+        f2 = Flow(d2, nr_context(), variant_code="ROUTE_X")
+        assert "approval_route" not in f2.ctx.get("project", {})
+
+    def test_no_variant_variable_leaves_context_alone(self) -> None:
+        f = Flow(NEWRES, nr_context())
+        assert "project" not in f.ctx
+
+
+class TestNumFloorsExpandsPerFloorOnly:
+    EVENT_SCOPES = (
+        "PER_POUR",
+        "PER_DELIVERY",
+        "PER_TICKET",
+        "PER_NCR",
+        "PER_VISIT",
+        "PER_PAYMENT_MILESTONE",
+        "PER_OWNER",
+        "PER_HEIR",
+    )
+
+    def _build(self) -> WorkflowDefinition:
+        extra = tuple(
+            _t(NR, "P3", f"C08.{i:02d}", 10 + i, repeat_scope=scope)
+            for i, scope in enumerate(self.EVENT_SCOPES, start=1)
+        )
+        return build_newres(tasks=(*NEWRES.tasks, *extra))
+
+    @pytest.mark.parametrize("floors", [1, 3])
+    def test_only_per_floor_tasks_expand(self, floors: int) -> None:
+        f = Flow(self._build(), nr_context(num_floors=floors))
+        counts = {
+            t: sum(1 for s in f.tasks if s.task_id == t) for t in {s.task_id for s in f.tasks}
+        }
+        for task_id in FLOOR_TASKS:
+            assert counts[task_id] == floors
+        for i, _scope in enumerate(self.EVENT_SCOPES, start=1):
+            assert counts[f"C08.{i:02d}"] == 1
+
+    def test_event_scope_keeps_unit_key(self) -> None:
+        f = Flow(self._build(), nr_context(num_floors=3))
+        keys = {s.task_id: s.instance_key for s in f.tasks if s.task_id.startswith("C08.")}
+        assert keys["C08.01"] == "pour_1"
+        assert keys["C08.06"] == "payment_milestone_1"
+
+    def test_repeat_rule_without_variable_on_event_scope(self) -> None:
+        rule = RepeatRuleSpec(
+            **NR, task_id="C08.01", repeat_scope="PER_POUR", instance_key="pour_id"
+        )
+        d = build_newres(tasks=self._build().tasks, repeat_rules=(rule,))
+        f = Flow(d, nr_context(num_floors=4))
+        assert sum(1 for s in f.tasks if s.task_id == "C08.01") == 1

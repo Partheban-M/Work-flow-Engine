@@ -72,7 +72,11 @@ def test_condition_variables_scoped(v3_definitions):
 @pytest.mark.parametrize("key", [NEWRES, PURCHASE])
 def test_loaded_definition_initialises(v3_definitions, key):
     d = v3_definitions[key]
-    result = initialize_workflow(d, instance_id="I1", customer_id="C1", context={}, clock=CLOCK)
+    # the purchase workflow requires property_type (condition_variables.is_required)
+    context = {"property_type": "INDIVIDUAL_HOUSE"} if key == PURCHASE else {}
+    result = initialize_workflow(
+        d, instance_id="I1", customer_id="C1", context=context, clock=CLOCK
+    )
     assert len(result.task_states) >= len(d.tasks) - sum(1 for t in d.tasks if t.repeat_scope)
     assert any(t.status_reason == READY for t in result.task_states)
     assert Counter(t.status for t in result.task_states)[TaskStatus.NOT_STARTED] > 0

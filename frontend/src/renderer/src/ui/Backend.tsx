@@ -2,7 +2,7 @@
 import { useRef, useState, type ReactNode } from 'react'
 import type { BackendLink, Project, Task } from '@shared/types'
 import { t } from '@shared/strings'
-import { roleLabel } from '@shared/backend/mapping'
+import { progressOf, roleLabel } from '@shared/backend/mapping'
 import { useStore } from '../store'
 import { Field } from './kit'
 import { Icon } from './icons'
@@ -80,13 +80,23 @@ export function BackendSummary({ project }: { project: Project }): ReactNode {
   if (!d) return null
   // no budget was given: the service holds 0, so "over budget" and a balance would mislead
   const hasBudget = Number(d.total_budget) > 0
+  const progress = progressOf(d)
+  const cancelled = progress.cancelled
   return (
     <section className="card stack" aria-label={t('backend.summary.title')}>
       <div className="section-head" style={{ marginBottom: 0 }}>
         <h2>{t('backend.summary.title')}</h2>
+        {cancelled && <span className="chip blocked">{t('backend.summary.cancelled')}</span>}
         {hasBudget && d.is_over_budget && <span className="chip blocked">{t('backend.summary.over_budget')}</span>}
       </div>
-      <div className="strong">{t('backend.summary.progress', { done: d.closed_tasks, total: d.applicable_tasks, percent: Number(d.percent_complete) })}</div>
+      {cancelled ? (
+        <>
+          <div className="strong">{t('backend.summary.progress_cancelled', progress.counts)}</div>
+          <p className="small">{t('backend.summary.cancelled_next')}</p>
+        </>
+      ) : (
+        <div className="strong">{t('backend.summary.progress', progress.counts)}</div>
+      )}
       <div className="row wrap" style={{ gap: 6 }}>
         {d.pending_approval_tasks > 0 && <span className="chip soon">{t('backend.summary.waiting_approval')}: {d.pending_approval_tasks}</span>}
         {d.blocked_tasks + d.remediating_tasks > 0 && <span className="chip blocked">{t('backend.summary.blocked')}: {d.blocked_tasks + d.remediating_tasks}</span>}

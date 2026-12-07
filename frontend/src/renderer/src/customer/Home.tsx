@@ -58,7 +58,8 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
           <button className="btn quiet sm" onClick={() => nav.go('roadmap')}>{t('customer.tabs.roadmap')}<Icon name="next" size={18} /></button>
         </div>
         {tracks.map((track) => {
-          const line = trackLine(track)
+          // a cancelled journey does not "start later": say what it is
+          const line = project.backend?.status === 'CANCELLED' ? { text: t('backend.summary.cancelled'), tone: 'blocked' as const } : trackLine(track)
           const people = track.active.map((task) => personOn(data, project, task)).filter((p) => p !== null)
           return (
             <button key={track.id} className="track-row" onClick={() => nav.go('roadmap', track.id)}>

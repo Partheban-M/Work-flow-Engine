@@ -438,6 +438,54 @@ class TestProgress:
         assert m.remaining_days == Decimal("0.00")
         assert m.cancelled_tasks == 3
 
+    # -- D1-3: a cancelled case is not "complete" ----------------------------------------
+
+    def _mixed(self, closing: TaskStatus) -> list[TaskInstanceState]:
+        # 2 done, 1 not applicable, 3 open or closed with the case
+        return [ts("C01.01", DONE), ts("C01.02", DONE), ts("C01.03", NA)] + [
+            ts(t, closing, "CASE_CANCELLED" if closing is TaskStatus.CANCELLED else None)
+            for t in ("C01.04", "C09.01", "C09.02")
+        ]
+
+    def test_active_case_percent(self) -> None:
+        m = calc(self._mixed(NS))
+        assert m.instance_status is InstanceStatus.ACTIVE
+        assert m.overall_percent_complete == Decimal("40.00")  # 2 of 5 applicable
+
+    def test_completed_case_percent(self) -> None:
+        done = instance(status=InstanceStatus.COMPLETED, completed_at=T0 + timedelta(days=1))
+        m = calc(self._mixed(DONE), inst=done, now=T0 + timedelta(days=2))
+        assert m.instance_status is InstanceStatus.COMPLETED
+        assert m.overall_percent_complete == Decimal("100.00")
+
+    def test_cancelled_case_shows_progress_reached_not_100(self) -> None:
+        cancelled = instance(status=InstanceStatus.CANCELLED, updated_at=T0 + timedelta(days=1))
+        m = calc(self._mixed(TaskStatus.CANCELLED), inst=cancelled, now=T0 + timedelta(days=2))
+        assert m.instance_status is InstanceStatus.CANCELLED
+        assert m.overall_percent_complete == Decimal("40.00")  # 2 of (2 + 3 cancelled)
+        assert (m.applicable_tasks, m.cancelled_tasks, m.closed_tasks) == (2, 3, 2)
+        p1, p_last = phase(m, "P1"), phase(m, PHASE_OF["C09.01"])
+        assert p1.percent_complete == Decimal("66.67")  # C01.01, C01.02 done; C01.04 cancelled
+        assert p_last.percent_complete == Decimal("0.00")  # nothing done before cancellation
+
+    def test_cancelled_case_with_nothing_done_is_0_not_100(self) -> None:
+        cancelled = instance(status=InstanceStatus.CANCELLED, updated_at=T0)
+        states = [ts(t, TaskStatus.CANCELLED, "CASE_CANCELLED") for t in ("C01.01", "C01.02")]
+        m = calc(states + [ts("C01.03", NA)], inst=cancelled)
+        assert m.overall_percent_complete == Decimal("0.00")
+        assert phase(m, "P1").percent_complete == Decimal("0.00")
+
+    def test_cancel_action_end_to_end(self) -> None:
+        clock = FixedClock(T0)
+        r = initialize_workflow(DEF, instance_id=INST, customer_id="C", context={}, clock=clock)
+        before = calculate_dashboard_metrics(DEF, r.instance_state, r.task_states, clock)
+        r = apply_action(
+            DEF, r.instance_state, r.task_states, ActionRequest(action="CANCEL"), clock
+        )
+        m = calculate_dashboard_metrics(DEF, r.instance_state, r.task_states, clock)
+        assert m.instance_status is InstanceStatus.CANCELLED
+        assert m.overall_percent_complete == before.overall_percent_complete == Decimal("0.00")
+
     def test_spend_on_cancelled_task_still_counts(self) -> None:
         m = calc([ts("C01.01", TaskStatus.CANCELLED, spent="40")], inst=instance(budget="100"))
         assert m.total_spent == Decimal("40.00") and m.remaining_balance == Decimal("60.00")

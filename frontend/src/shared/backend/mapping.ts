@@ -78,6 +78,10 @@ export function templateJourney(workflow: WorkflowSummary): Journey {
     summary: { en: t('backend.journey_summary', { tasks: workflow.task_count, phases: workflow.phase_count, version: workflow.workflow_version }) },
     validation_status: 'workflow service',
     detailed: true,
+    // only choices can be asked for here: the service names the values its workbook allows
+    required_inputs: (workflow.required_context ?? []).filter((v) => v.allowed_values.length > 0).map((v) => ({ name: v.variable_name, options: v.allowed_values })),
+    // a required value that is not a choice (a number, a date) cannot be collected here: the journey is refused, never started without it
+    unsupported_inputs: (workflow.required_context ?? []).filter((v) => v.allowed_values.length === 0).map((v) => v.variable_name),
     // the picture tile only needs the count; the real task list arrives with the instance
     stages: [{ id: 'all', title: { en: '' }, steps: Array.from({ length: workflow.task_count }, (_, i) => placeholderStep(i)) }]
   }
@@ -96,6 +100,8 @@ export function allItems(todo: TodoList): TodoItem[] {
 export function dashboardFor(d: Dashboard): BackendDashboard {
   return {
     as_of: d.as_of,
+    instance_status: d.instance_status,
+    cancelled_tasks: d.cancelled_tasks,
     percent_complete: d.overall_percent_complete,
     applicable_tasks: d.applicable_tasks,
     closed_tasks: d.closed_tasks,
@@ -113,6 +119,15 @@ export function dashboardFor(d: Dashboard): BackendDashboard {
     remaining_balance: d.remaining_balance,
     is_over_budget: d.is_over_budget
   }
+}
+
+/**
+ * The progress line of a journey. A cancelled journey is not a finished one: the tasks
+ * cancelled with it stay in the total, so it reads "1 of 41", never "1 of 1".
+ */
+export function progressOf(d: BackendDashboard): { cancelled: boolean; counts: { done: number; total: number; percent: number } } {
+  const cancelled = d.instance_status === 'CANCELLED'
+  return { cancelled, counts: { done: d.closed_tasks, total: d.applicable_tasks + (cancelled ? d.cancelled_tasks : 0), percent: Number(d.percent_complete) } }
 }
 
 export interface InstanceBundle {
@@ -316,7 +331,8 @@ export function errorFor(error: unknown, write: boolean): UiError {
     case 'not_found':
       return uiError('backend_not_found', { detail })
     case 'conflict':
-      return error.code === 'CONCURRENT_MODIFICATION' || error.code === 'VERSION_CONFLICT' ? uiError('backend_concurrent') : uiError('backend_conflict', { detail })
+      // DATABASE_BUSY: the service's database was locked for a moment; the same advice applies (try again)
+      return error.code === 'CONCURRENT_MODIFICATION' || error.code === 'VERSION_CONFLICT' || error.code === 'DATABASE_BUSY' ? uiError('backend_concurrent') : uiError('backend_conflict', { detail })
     case 'validation':
       return uiError('backend_validation', { detail })
     case 'forbidden':

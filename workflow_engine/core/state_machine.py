@@ -147,6 +147,7 @@ from .rule_evaluator import (
     evaluate_task_applicability,
     get_variable,
     merge_context,
+    set_variable,
     validate_and_coerce_context,
 )
 
@@ -156,6 +157,7 @@ __all__ = [
     "READY",
     "LOCKED",
     "DORMANT",
+    "AWAITING_TRIGGER",
     "validate_dag",
     "validate_definition",
     "initialize_workflow",
@@ -169,6 +171,8 @@ __all__ = [
 READY: Final = "READY"
 LOCKED: Final = "LOCKED"
 DORMANT: Final = "DORMANT"
+#: NOT_STARTED, and not available yet: the event that starts the task has not happened
+AWAITING_TRIGGER: Final = "AWAITING_TRIGGER"
 
 _EX_FIX: Final = "EX-F"
 _EX_REDO: Final = "EX-R"
@@ -325,16 +329,62 @@ def _unit_prefix(repeat_scope: str) -> str:
     return "floor" if scope == "PER_FLOOR" else scope.removeprefix("PER_").lower() or "unit"
 
 
+#: Upper bound on the units of one repeated task (floors, pours, ...). The workbook sets no
+#: limit of its own (``repeat_rules.max_repeats`` is empty); without one a single request
+#: could ask for an unbounded number of task instances.
+#: This number is a technical safety limit, not a confirmed business rule.
+MAX_REPEAT_UNITS: Final = 100
+_FLOOR_SCOPE: Final = "PER_FLOOR"
+_FLOOR_COUNT_VARIABLE: Final = "num_floors"
+
+
+def _repeat_variable(definition: WorkflowDefinition, task: TaskSpec) -> str | None:
+    """The context variable that counts the units of ``task`` (``None``: there is none).
+
+    ``num_floors`` counts floors and nothing else: it is the default source only for
+    PER_FLOOR. Any other scope (PER_POUR, PER_TICKET, PER_OWNER, ...) is counted by the
+    variable its own repeat rule names; without one the task has a single unit.
+    """
+    rule = next((r for r in definition.repeat_rules if r.task_id == task.task_id), None)
+    scope = rule.repeat_scope if rule else task.repeat_scope
+    if not scope:
+        return None
+    variable = (rule.repeat_variable if rule else None) or None
+    if variable is None and scope.strip().upper() == _FLOOR_SCOPE:
+        variable = _FLOOR_COUNT_VARIABLE
+    return variable
+
+
 def _repeat_keys(
-    definition: WorkflowDefinition, task: TaskSpec, context: Mapping[str, Any]
+    definition: WorkflowDefinition,
+    task: TaskSpec,
+    context: Mapping[str, Any],
+    *,
+    strict: bool = True,
 ) -> list[str | None]:
+    """Instance keys of ``task``: ``[None]`` when it is not repeated, else one per unit.
+
+    ``strict`` (the default) rejects a repeat count below 1 or above
+    :data:`MAX_REPEAT_UNITS`; ``strict=False`` reads the count of an already stored case
+    as it is.
+    """
     rule = next((r for r in definition.repeat_rules if r.task_id == task.task_id), None)
     scope = rule.repeat_scope if rule else task.repeat_scope
     if not scope:
         return [None]
-    variable = (rule.repeat_variable if rule else None) or "num_floors"
+    variable = _repeat_variable(definition, task)
+    if variable is None:
+        return [f"{_unit_prefix(scope)}_1"]
     raw = get_variable(context, variable)
     count = 1 if raw is None or raw is MISSING else coerce_value(raw, "INTEGER", variable=variable)
+    if strict and not 1 <= count <= MAX_REPEAT_UNITS:
+        raise VariableValidationError(
+            f"{variable} must be between 1 and {MAX_REPEAT_UNITS} (got {count})",
+            variable=variable,
+            expected=f"INTEGER 1..{MAX_REPEAT_UNITS}",
+            actual=count,
+            code="REPEAT_COUNT_OUT_OF_RANGE",
+        )
     if rule and rule.max_repeats is not None:
         count = min(count, rule.max_repeats)
     prefix = _unit_prefix(scope)
@@ -598,15 +648,49 @@ class _Session:
 # ======================================================================================
 
 
-def _predecessor_ok(s: _Session, dep: TaskDependencySpec, instance_key: str | None) -> bool:
+#: NOT_APPLICABLE reasons of a task that was never due (as opposed to SKIPPED, which
+#: required the task to be unlocked first, or a DORMANT remediation handler).
+_NEVER_DUE_REASONS: Final = frozenset({"APPLICABILITY_RULE", "EXCLUDED_BY_VARIANT"})
+
+
+def _dependency_blockers(
+    s: _Session,
+    dep: TaskDependencySpec,
+    instance_key: str | None,
+    seen: frozenset[TaskKey],
+) -> list[str]:
+    """Task IDs that keep dependency ``dep`` unsatisfied (empty when it is satisfied).
+
+    A predecessor that is NOT_APPLICABLE because of an applicability rule or the variant
+    satisfies the dependency only once its own prerequisites are met: a step that does
+    not apply must not unlock its successors ahead of the steps it would itself have
+    waited for (C05.04 "fee payment" behind a not-applicable C05.03 still waits for
+    C05.02). The blockers reported are then the real ones behind it.
+    """
     preds = s.instances_of(dep.depends_on_task_id)
     if instance_key is not None and s.is_repeated(dep.depends_on_task_id):
         same_unit = [p for p in preds if p.instance_key == instance_key]
         preds = same_unit or preds
-    return all(s.satisfies(p, dep.dependency_type) for p in preds)
+    blocking: list[str] = []
+    for pred in preds:
+        if not s.satisfies(pred, dep.dependency_type):
+            blocking.append(dep.depends_on_task_id)
+            continue
+        key = (pred.task_id, pred.instance_key)
+        if (
+            pred.status is TaskStatus.NOT_APPLICABLE
+            and pred.status_reason in _NEVER_DUE_REASONS
+            and not _is_exception_edge(dep.dependency_type)
+            and key not in seen
+        ):
+            blocking.extend(_blockers(s, pred, seen | {key}))
+    return list(dict.fromkeys(blocking))
 
 
-def _blockers(s: _Session, state: TaskInstanceState) -> list[str]:
+def _blockers(
+    s: _Session, state: TaskInstanceState, seen: frozenset[TaskKey] = frozenset()
+) -> list[str]:
+    seen = seen | {(state.task_id, state.instance_key)}
     groups: dict[str, list[TaskDependencySpec]] = {}
     for dep in s.d.dependencies_of(state.task_id):
         groups.setdefault(dep.dependency_group or f"__{dep.depends_on_task_id}", []).append(dep)
@@ -621,15 +705,16 @@ def _blockers(s: _Session, state: TaskInstanceState) -> list[str]:
         ]
         if not active:
             continue
-        results = [(r, _predecessor_ok(s, r, state.instance_key)) for r in active]
+        results = [_dependency_blockers(s, r, state.instance_key, seen) for r in active]
         logic = rows[0].group_logic
         ok = (
-            all(ok for _, ok in results)
+            all(not found for found in results)
             if logic is GroupLogic.ALL
-            else any(ok for _, ok in results)
+            else any(not found for found in results)
         )
         if not ok:
-            blocking.extend(r.depends_on_task_id for r, r_ok in results if not r_ok)
+            for found in results:
+                blocking.extend(found)
 
     prev = _previous_unit(state.instance_key) if state.instance_key is not None else None
     if prev is not None:  # chain units: floor_k waits for floor_{k-1}
@@ -667,9 +752,86 @@ def get_blocking_task_ids(
     return tuple(_blockers(s, s.get(task_id, instance_key)))
 
 
+def _gating_dependencies(definition: WorkflowDefinition, task_id: str) -> bool:
+    """Whether ``task_id`` waits for another task to be completed or approved."""
+    return any(
+        (dep.dependency_type or "COMPLETION").strip().upper() not in ("EXCEPTION", "FAILURE")
+        for dep in definition.dependencies_of(task_id)
+    )
+
+
+def _activators(definition: WorkflowDefinition, task_id: str) -> bool:
+    """Whether an ACTIVATE outcome rule of another task targets ``task_id``."""
+    return any(
+        rule.action_code is ActionCode.ACTIVATE
+        and rule.target_task_id == task_id
+        and rule.task_id != task_id
+        for rule in definition.outcome_rules
+    )
+
+
+def _trigger_sources(definition: WorkflowDefinition, task_id: str) -> frozenset[str]:
+    return frozenset(t.source_task_id for t in definition.triggers_for(task_id) if t.source_task_id)
+
+
+def _awaits_trigger(definition: WorkflowDefinition, task_id: str) -> bool:
+    """Whether ``task_id`` starts out unavailable because an event has to start it.
+
+    The ``task_triggers`` sheet says which tasks are started by an event (a delivery, a
+    pour, a payment milestone falling due). The engine receives no such events. A
+    trigger-driven task that waits for no other task would therefore be READY the moment
+    the case is created: "Stage QC & milestone release" (C08.09) could be completed, and
+    RELEASE_PAYMENT_MILESTONE emitted, on day 0. Such a task is held as AWAITING_TRIGGER
+    until the earliest point the workbook itself allows (see :func:`_trigger_released`).
+
+    Tasks with completion / approval dependencies are left to those dependencies, and
+    remediation handlers stay dormant as before.
+    """
+    spec = definition.get_task(task_id)
+    if spec.is_remediation or not definition.triggers_for(task_id):
+        return False
+    if _gating_dependencies(definition, task_id):
+        return False
+    return _activators(definition, task_id) or bool(_trigger_sources(definition, task_id))
+
+
+#: statuses of a task on which work has begun (so an event "from" it can exist)
+_BEGUN: Final = frozenset(
+    {
+        TaskStatus.IN_PROGRESS,
+        TaskStatus.PENDING_APPROVAL,
+        TaskStatus.COMPLETED,
+        TaskStatus.WAIVED,
+        TaskStatus.BLOCKED,
+        TaskStatus.REMEDIATING,
+    }
+)
+
+
+def _trigger_released(s: _Session, state: TaskInstanceState) -> bool:
+    """Whether a task held as AWAITING_TRIGGER may now be judged by its dependencies.
+
+    * An ACTIVATE outcome rule targets the task (C08.04 PASS -> C08.09): only that rule
+      releases it (:func:`_activate`), never this check.
+    * Otherwise: once a source task of one of its triggers has been started. This is the
+      earliest moment the event can exist (concrete cannot be sampled before a pour
+      starts); it is a lower bound, not the event itself. What exactly raises each
+      event is a dataset-owner decision.
+    """
+    if _activators(s.d, state.task_id):
+        return False
+    return any(
+        source.status in _BEGUN
+        for source_id in _trigger_sources(s.d, state.task_id)
+        for source in s.instances_of(source_id)
+    )
+
+
 def _recompute_readiness(s: _Session, *, emit: bool = True) -> None:
     for state in list(s.tasks.values()):
         if state.status is not TaskStatus.NOT_STARTED:
+            continue
+        if state.status_reason == AWAITING_TRIGGER and not _trigger_released(s, state):
             continue
         spec = s.spec(state.task_id)
         reason = READY if spec.is_remediation or not _blockers(s, state) else LOCKED
@@ -740,6 +902,49 @@ def validate_definition(definition: WorkflowDefinition) -> tuple[str, ...]:
     return order
 
 
+def _store_variant_variable(
+    definition: WorkflowDefinition, ctx: dict[str, Any], variant: str | None
+) -> dict[str, Any]:
+    """Write the resolved ``variant_code`` into ``workflows.variant_variable`` when the
+    context does not set it (v3: a ``default`` route such as ROUTE_D is then visible to
+    rules like ``project.approval_route IN [...]``). Skipped when the code is not a valid
+    value of that variable."""
+    selector = definition.workflow.variant_variable
+    if variant is None or not selector:
+        return ctx
+    current = get_variable(ctx, selector)
+    if current is not MISSING and current is not None:
+        return ctx
+    try:
+        return validate_and_coerce_context(definition, set_variable(ctx, selector, variant))
+    except VariableValidationError:
+        return ctx
+
+
+def _check_variant_matches_variable(
+    definition: WorkflowDefinition, ctx: Mapping[str, Any], variant: str | None
+) -> None:
+    """Refuse a case whose ``variant_variable`` names one variant while ``variant_code``
+    names another (``project.approval_route = ROUTE_A`` with ``variant_code = ROUTE_C``):
+    the tasks would be judged by two different routes."""
+    selector = definition.workflow.variant_variable
+    known = {v.variant_code for v in definition.variants}
+    if not selector or variant is None or variant not in known:
+        return
+    current = get_variable(ctx, selector)
+    if current is MISSING or current is None:
+        return
+    if str(current).strip() in known and str(current).strip() != variant:
+        raise VariableValidationError(
+            f"{selector} is {str(current).strip()!r} but variant_code is {variant!r}: "
+            "they must name the same variant",
+            variable=selector,
+            actual=str(current).strip(),
+            expected=variant,
+            code="VARIANT_MISMATCH",
+        )
+
+
 def initialize_workflow(
     definition: WorkflowDefinition,
     *,
@@ -763,8 +968,18 @@ def initialize_workflow(
     validate_definition(definition)
     now = ensure_utc(clock.now())
     ctx = validate_and_coerce_context(definition, context)
+    known_variants = {v.variant_code for v in definition.variants}
+    if variant_code is not None and known_variants and variant_code not in known_variants:
+        raise VariableValidationError(
+            f"Unknown variant_code {variant_code!r}",
+            variable="variant_code",
+            actual=variant_code,
+            allowed_values=sorted(known_variants),
+        )
     variant = variant_code or determine_variant(definition, ctx)
     wf = definition.workflow
+    _check_variant_matches_variable(definition, ctx, variant)
+    ctx = _store_variant_variable(definition, ctx, variant)
     instance = WorkflowInstanceState(
         instance_id=instance_id,
         workflow_id=wf.workflow_id,
@@ -796,7 +1011,9 @@ def initialize_workflow(
                     definition, task.task_id, ctx, variant_code=variant
                 )
                 if res.is_applicable:
-                    status, reason = TaskStatus.NOT_STARTED, LOCKED
+                    status = TaskStatus.NOT_STARTED
+                    held = _awaits_trigger(definition, task.task_id)
+                    reason = AWAITING_TRIGGER if held else LOCKED
                 else:
                     status = res.resulting_status or TaskStatus.NOT_APPLICABLE
                     reason = _na_reason(res.failed_rule_group_ids)
@@ -839,8 +1056,8 @@ def _gate_context(s: _Session, state: TaskInstanceState, request: ActionRequest)
 
 
 def _waiver_granted(s: _Session, hs: HardStopSpec, approvals: Sequence[str]) -> bool:
-    roles = s.d.waiver_roles_for(hs.task_id)
-    return bool(set(approvals) & roles) if roles else bool(approvals)
+    # the rule itself (ALL_REQUIRED or one role) lives in the definition, in one place
+    return not s.d.waiver_roles_missing(hs.task_id, approvals)
 
 
 def _is_gate_expression(definition: WorkflowDefinition, gate_condition: str | None) -> bool:
@@ -962,6 +1179,10 @@ def _activate(s: _Session, state: TaskInstanceState, note: str) -> None:
     """
     key = (state.task_id, state.instance_key)
     s.protected.add(key)
+    if state.status is TaskStatus.NOT_STARTED and state.status_reason == AWAITING_TRIGGER:
+        # the workbook's ACTIVATE rule is the trigger: from here on dependencies decide
+        s.update(state, note=note, status_reason=LOCKED)
+        return
     if state.status not in (TaskStatus.NOT_APPLICABLE, TaskStatus.COMPLETED, TaskStatus.WAIVED):
         return
     rerun = state.status in (TaskStatus.COMPLETED, TaskStatus.WAIVED)
@@ -1465,6 +1686,21 @@ def _do_skip(s: _Session, state: TaskInstanceState, request: ActionRequest) -> N
         "current_status": state.status.value,
         "action": request.action.value,
     }
+    # a WAIVER_ONLY gate is passed only with its recorded waiver, whatever the skip policy
+    unwaived = [
+        str(h.hard_stop_id)
+        for h in s.d.hard_stops_for(state.task_id)
+        if h.hard_stop_level is HardStopLevel.WAIVER_ONLY
+        and not _waiver_granted(s, h, request.waiver_approvals)
+    ]
+    if unwaived and policy is not SkipPolicy.NOT_ALLOWED:
+        raise SkipNotAllowedError(
+            f"Task {state.task_id} is a WAIVER_ONLY hard-stop gate and can only be skipped "
+            "with a recorded waiver approval",
+            reason="WAIVER_REQUIRED",
+            details={"hard_stop_ids": unwaived},
+            **common,
+        )
     match policy:
         case SkipPolicy.NOT_ALLOWED:
             raise SkipNotAllowedError(
@@ -1562,20 +1798,53 @@ def _activate_handler(s: _Session, te: TaskExceptionSpec, state: TaskInstanceSta
             _activate(s, handler, f"HANDLER_FOR:{state.task_id}")
 
 
+def _unfinished_handler(s: _Session, state: TaskInstanceState) -> str | None:
+    """Handler task ``state`` still waits on (some instance not yet satisfied), else None.
+
+    Single source for both :func:`_do_resolve` and :func:`allowed_actions`, so the UI is
+    never offered a RESOLVE_EXCEPTION the engine would refuse.
+    """
+    handler_id = _pending_handler_id(s, state)
+    # a task named as its own handler has no separate handler task to wait for: waiting
+    # for itself could never end (41 task_exceptions rows of WF_TN_NEWRES are written so)
+    if not handler_id or handler_id == state.task_id:
+        return None
+    if any(not s.satisfies(h) for h in s.instances_of(handler_id)):
+        return handler_id
+    return None
+
+
+def _resolve_can_be_offered(
+    definition: WorkflowDefinition,
+    instance_state: WorkflowInstanceState,
+    state: TaskInstanceState,
+    task_states: Sequence[TaskInstanceState] | None,
+) -> bool:
+    """Whether a UI may offer RESOLVE_EXCEPTION for ``state``: only when
+    :func:`_do_resolve` would accept it. Fails closed: a handler task that cannot be
+    seen (no task list, or a list without it) counts as unfinished."""
+    known = (state,) if task_states is None else task_states
+    s = _Session(definition, instance_state, known, instance_state.updated_at, str)
+    handler_id = _pending_handler_id(s, state)
+    if not handler_id or handler_id == state.task_id:
+        return True  # nothing to wait for: the same answer _unfinished_handler gives
+    if task_states is None or not s.instances_of(handler_id):
+        return False
+    return _unfinished_handler(s, state) is None
+
+
 def _do_resolve(s: _Session, state: TaskInstanceState, request: ActionRequest) -> None:
     _require_status(state, request, (TaskStatus.REMEDIATING, TaskStatus.BLOCKED))
     note = request.note or "EXCEPTION_RESOLVED"
     te = _open_exception(s, state)
-    handler_id = _pending_handler_id(s, state)
+    handler_id = _unfinished_handler(s, state)
     if handler_id:
-        pending = [h for h in s.instances_of(handler_id) if not s.satisfies(h)]
-        if pending:
-            raise _invalid(
-                state,
-                request,
-                f"Handler task {handler_id} must be completed before resolving",
-                handler_task_id=handler_id,
-            )
+        raise _invalid(
+            state,
+            request,
+            f"Handler task {handler_id} must be completed before resolving",
+            handler_task_id=handler_id,
+        )
     _lift(s, state, te, note)
 
 
@@ -1645,7 +1914,16 @@ def apply_action(
         )
         # repeated task instances (floor_1 .. floor_n) are created once, at initialisation
         for task in definition.ordered_tasks():
-            if _repeat_keys(definition, task, merged) != _repeat_keys(definition, task, s.context):
+            # The 1..MAX_REPEAT_UNITS range is checked only for a count this request
+            # supplies or changes. A count stored before the limit existed is read as it
+            # is, so it does not make every unrelated update of that case fail.
+            variable = _repeat_variable(definition, task)
+            supplied = variable is not None and get_variable(merged, variable) != get_variable(
+                s.context, variable
+            )
+            if _repeat_keys(definition, task, merged, strict=supplied) != _repeat_keys(
+                definition, task, s.context, strict=False
+            ):
                 raise VariableValidationError(
                     f"The number of repeated units of task {task.task_id} cannot change "
                     "after the case is created",
@@ -1664,6 +1942,15 @@ def apply_action(
             f"Version conflict on {state.task_id}: expected {action.expected_version_no}, "
             f"found {state.version_no}",
             code="VERSION_CONFLICT",
+            task_id=state.task_id,
+            current_status=state.status.value,
+            action=action.action.value,
+        )
+    if state.status is TaskStatus.NOT_STARTED and state.status_reason == AWAITING_TRIGGER:
+        raise InvalidTransitionError(
+            f"{action.action.value} not allowed: task {state.task_id} is waiting for the "
+            "event that starts it",
+            code="AWAITING_TRIGGER",
             task_id=state.task_id,
             current_status=state.status.value,
             action=action.action.value,
@@ -1688,11 +1975,25 @@ def allowed_actions(
     definition: WorkflowDefinition,
     instance_state: WorkflowInstanceState,
     task_state: TaskInstanceState,
+    task_states: Sequence[TaskInstanceState] | None = None,
 ) -> tuple[TaskAction, ...]:
     """Actions a UI may offer for ``task_state`` (final checks still happen in
-    :func:`apply_action`, e.g. hard-stop gates and waiver approvals)."""
+    :func:`apply_action`, e.g. hard-stop gates and waiver approvals).
+
+    Pass the case's full ``task_states`` (as :func:`project_todo_list` does) so that
+    RESOLVE_EXCEPTION is offered once the exception's handler task is finished (or when
+    there is no handler). It is never offered on a guess: without ``task_states``, or with
+    a list that does not hold the handler task, the handler cannot be inspected and
+    RESOLVE_EXCEPTION is left out. An exception with no separate handler task needs no
+    list and is offered either way.
+    """
     if instance_state.current_status is not InstanceStatus.ACTIVE:
         return ()
+    if (
+        task_state.status is TaskStatus.NOT_STARTED
+        and task_state.status_reason == AWAITING_TRIGGER
+    ):
+        return ()  # nothing can be done to a task whose starting event has not happened
     spec = definition.get_task(task_state.task_id)
     policy = _effective_skip_policy(definition, spec, instance_state.variant_code)
     can_skip = policy is not SkipPolicy.NOT_ALLOWED and not any(
@@ -1719,7 +2020,8 @@ def allowed_actions(
             if has_exceptions:
                 out.append(TaskAction.FAIL)
         case TaskStatus.REMEDIATING | TaskStatus.BLOCKED:
-            out.append(TaskAction.RESOLVE_EXCEPTION)
+            if _resolve_can_be_offered(definition, instance_state, task_state, task_states):
+                out.append(TaskAction.RESOLVE_EXCEPTION)
     locked = task_state.status is TaskStatus.NOT_STARTED and task_state.status_reason != READY
     if task_state.status in (TaskStatus.NOT_STARTED, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED):
         if can_skip and not locked:

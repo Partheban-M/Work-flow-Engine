@@ -1201,6 +1201,40 @@ class WorkflowDefinition(FrozenModel):
         """Roles allowed to waive the WAIVER_ONLY hard stop(s) gated by ``task_id``."""
         return frozenset(w.role_id for w in self.hard_stop_waiver_roles if w.task_id == task_id)
 
+    def waiver_roles_missing(self, task_id: str, approvals: Iterable[str]) -> frozenset[str]:
+        """Waiver roles of ``task_id`` still needed after ``approvals`` (empty: granted).
+
+        The one definition of "is this waiver approved", for every layer.
+        ``hard_stop_waiver_roles.approval_mode = ALL_REQUIRED``: every listed role must
+        have approved. Any other mode (or none): one listed role is enough. Approvals by
+        roles that are not listed never count. A gate with no listed role needs any one
+        approval (reported as ``{"*"}`` while there is none).
+        """
+        rows = [w for w in self.hard_stop_waiver_roles if w.task_id == task_id]
+        given = {str(a).strip() for a in approvals if str(a).strip()}
+        if not rows:
+            return frozenset() if given else frozenset({"*"})
+        roles = frozenset(w.role_id for w in rows)
+        all_required = any((w.approval_mode or "").strip().upper() == "ALL_REQUIRED" for w in rows)
+        if all_required:
+            return roles - given
+        return frozenset() if roles & given else roles
+
+    def waiver_requirement(self, task_id: str) -> str:
+        """What a waiver of ``task_id`` needs, as one comparable string
+        (``ALL_REQUIRED:R_A,R_B`` / ``ANY_ONE:R_A,R_B`` / ``""`` when no role is listed).
+
+        A recorded approval keeps the string it was given under; when the workbook's
+        waiver roles or mode change, the strings differ and the old approval no longer
+        counts. Reads the same rows as :meth:`waiver_roles_missing`.
+        """
+        rows = [w for w in self.hard_stop_waiver_roles if w.task_id == task_id]
+        if not rows:
+            return ""
+        all_required = any((w.approval_mode or "").strip().upper() == "ALL_REQUIRED" for w in rows)
+        roles = ",".join(sorted({w.role_id for w in rows}))
+        return f"{'ALL_REQUIRED' if all_required else 'ANY_ONE'}:{roles}"
+
     def exceptions_for(self, task_id: str) -> tuple[TaskExceptionSpec, ...]:
         return tuple(e for e in self.task_exceptions if e.task_id == task_id)
 
@@ -1347,6 +1381,10 @@ class ExpenseEntry(FrozenModel):
     expense_id: Id
     instance_id: Id
     task_id: Id
+    #: unit of a repeated task the money was spent on (``None``: not repeated / not stated)
+    instance_key: str | None = None
+    #: client retry key: the same key never records the expense twice
+    idempotency_key: str | None = None
     amount: Annotated[Money, Field(gt=0)]
     category: str | None = None
     description: str | None = None
@@ -1490,6 +1528,8 @@ class DashboardMetrics(FrozenModel):
 
     instance_id: Id
     as_of: UtcDatetime
+    #: case status, so a UI can show CANCELLED separately from progress
+    instance_status: InstanceStatus = InstanceStatus.ACTIVE
     # progress
     overall_percent_complete: Percent
     total_tasks: int = Field(ge=0)

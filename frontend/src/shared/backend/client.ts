@@ -20,6 +20,14 @@ export type BackendStatus =
 /** The only actions the Customer app sends. The service has more (approve, resolve, skip, waive, cancel). */
 export type BackendAction = 'START' | 'SUBMIT_FOR_APPROVAL' | 'COMPLETE'
 
+/** A context variable the service needs when an instance of the workflow is created. */
+export interface RequiredVariable {
+  variable_name: string
+  data_type: string
+  /** the values the workbook allows; empty when it is not a choice */
+  allowed_values: string[]
+}
+
 export interface WorkflowSummary {
   workflow_id: string
   workflow_version: string
@@ -28,6 +36,8 @@ export interface WorkflowSummary {
   task_count: number
   phase_count: number
   variants: string[]
+  /** absent on a service that does not report it yet */
+  required_context?: RequiredVariable[]
 }
 
 export interface InstanceState {
@@ -37,6 +47,8 @@ export interface InstanceState {
   customer_id: string
   current_status: string
   variant_code: string | null
+  /** the variables the instance was created with, as the service stored them */
+  context_json?: Record<string, unknown>
   total_budget: string
   created_at: string
   updated_at: string
@@ -110,6 +122,9 @@ export interface HistoryEvent {
 
 export interface Dashboard {
   as_of: string
+  /** case status: ACTIVE, COMPLETED, CANCELLED ... A cancelled case is not "complete". */
+  instance_status: string
+  cancelled_tasks: number
   overall_percent_complete: string
   applicable_tasks: number
   closed_tasks: number
@@ -133,6 +148,8 @@ export interface CreateInstanceBody {
   customer_id: string
   instance_id: string
   total_budget: string
+  /** the workflow's required variables, for example { property_type: 'PLOT' } */
+  context?: Record<string, string>
   /** who started it. Not verified by the service: there is no login yet. */
   actor_user_id?: string
 }
@@ -326,7 +343,7 @@ export class BackendClient {
     return this.once('POST', `/instances/${this.id(instanceId)}/actions`, body)
   }
 
-  addExpense(instanceId: string, body: { task_id: string; amount: string; description?: string }): Promise<unknown> {
+  addExpense(instanceId: string, body: { task_id: string; amount: string; instance_key?: string; description?: string }): Promise<unknown> {
     return this.once('POST', `/instances/${this.id(instanceId)}/expenses`, body)
   }
 }

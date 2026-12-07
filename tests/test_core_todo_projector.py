@@ -783,7 +783,8 @@ class TestAllowedActions:
             ("C01.03", PA, "AWAITING_APPROVAL", [A.COMPLETE, A.FAIL]),
             ("C01.06", PA, "AWAITING_APPROVAL", [A.COMPLETE]),
             # BLOCKED / REMEDIATING: RESOLVE_EXCEPTION
-            ("C01.03", RM, "EXCEPTION:PLAN_REJECTED", [A.RESOLVE_EXCEPTION]),
+            # handler C01.04 is not in the list given: fail closed, nothing offered
+            ("C01.03", RM, "EXCEPTION:PLAN_REJECTED", []),
             ("C09.01", BL, "BLOCKED:RAIN", [A.RESOLVE_EXCEPTION]),
             (
                 "C01.01",
@@ -1117,7 +1118,7 @@ class TestWithStateMachine:
         tl = project_todo_list(DEF, r.instance_state, r.task_states, clock)
         plan = card(tl, "C01.03")
         assert (plan.group, plan.status) == (G.BLOCKED_OR_REMEDIATING, RM)
-        assert list(plan.allowed_actions) == [A.RESOLVE_EXCEPTION]
+        assert list(plan.allowed_actions) == []  # handler C01.04 not finished yet
         assert bucket_of(tl, "C01.04") is G.ACTIONABLE_NOW  # handler woke up
 
     def test_cancelled_case(self) -> None:
