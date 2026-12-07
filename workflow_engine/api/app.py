@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -22,6 +22,7 @@ from workflow_engine.core import (
     ExpenseEntry,
     HardStopViolationError,
     InvalidTransitionError,
+    Money,
     StatusHistoryEvent,
     TaskNotFoundError,
     TodoList,
@@ -46,7 +47,9 @@ class CreateInstanceBody(BaseModel):
     workflow_version: str | None = None
     instance_id: str | None = None
     context: dict[str, Any] = Field(default_factory=dict)
-    total_budget: Decimal = Decimal("0")
+    total_budget: Money = Decimal("0")
+    #: estimated cost per task_id (applies to each instance of a repeated task)
+    estimated_costs: dict[str, Money] = Field(default_factory=dict)
     variant_code: str | None = None
     actor_user_id: str | None = None
     actor_role_id: str | None = None
@@ -54,7 +57,7 @@ class CreateInstanceBody(BaseModel):
 
 class ExpenseBody(BaseModel):
     task_id: str
-    amount: Decimal
+    amount: Annotated[Money, Field(gt=0)]
     category: str | None = None
     description: str | None = None
 
@@ -69,7 +72,13 @@ class WorkflowSummary(BaseModel):
     variants: list[str]
 
 
+class WaiverApprovalsNotAcceptedError(PermissionError):
+    code = "WAIVER_APPROVALS_NOT_ACCEPTED"
+
+
 def _status_for(exc: Exception) -> int:
+    if isinstance(exc, WaiverApprovalsNotAcceptedError):
+        return 403
     if isinstance(exc, (InstanceNotFoundError, DefinitionNotFoundError, TaskNotFoundError)):
         return 404
     if isinstance(exc, (ConcurrencyError, InvalidTransitionError, HardStopViolationError)):
@@ -90,6 +99,7 @@ def create_app(service: WorkflowService) -> FastAPI:
     @app.exception_handler(InstanceNotFoundError)
     @app.exception_handler(DefinitionNotFoundError)
     @app.exception_handler(ConcurrencyError)
+    @app.exception_handler(WaiverApprovalsNotAcceptedError)
     async def _service_error(_: Request, exc: Exception) -> JSONResponse:
         code = getattr(exc, "code", type(exc).__name__)
         return JSONResponse(
@@ -129,6 +139,12 @@ def create_app(service: WorkflowService) -> FastAPI:
 
     @app.post("/instances/{instance_id}/actions", response_model=TransitionResult)
     def post_action(instance_id: str, body: ActionRequest) -> TransitionResult:
+        # A waiver approval must be recorded server-side for an authenticated role. Until
+        # that exists the client cannot send its own, or anyone could waive a hard stop.
+        if body.waiver_approvals:
+            raise WaiverApprovalsNotAcceptedError(
+                "waiver_approvals cannot be sent by the client; approvals are recorded server-side"
+            )
         return service.apply(instance_id, body)
 
     @app.get("/instances/{instance_id}/dashboard", response_model=DashboardMetrics)

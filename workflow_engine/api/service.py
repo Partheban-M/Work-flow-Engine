@@ -17,6 +17,7 @@ from workflow_engine.core import (
     ExpenseEntry,
     StatusHistoryEvent,
     SystemClock,
+    TaskInstanceState,
     TodoList,
     TransitionResult,
     WorkflowDefinition,
@@ -88,8 +89,11 @@ class WorkflowService:
         variant_code: str | None = None,
         actor_user_id: str | None = None,
         actor_role_id: str | None = None,
+        estimated_costs: Mapping[str, Decimal | int | str] | None = None,
     ) -> TransitionResult:
         d = self.definition(workflow_id, workflow_version)
+        for task_id in estimated_costs or {}:
+            d.get_task(task_id)  # TaskNotFoundError if unknown
         result = initialize_workflow(
             d,
             instance_id=instance_id or f"INST-{uuid.uuid4().hex[:12].upper()}",
@@ -101,6 +105,19 @@ class WorkflowService:
             actor_user_id=actor_user_id,
             actor_role_id=actor_role_id,
         )
+        if estimated_costs:  # the workbook has no cost column, so costs come with the request
+            result = result.model_copy(
+                update={
+                    "task_states": tuple(
+                        TaskInstanceState.model_validate(
+                            {**t.model_dump(), "estimated_cost": estimated_costs[t.task_id]}
+                        )
+                        if t.task_id in estimated_costs
+                        else t
+                        for t in result.task_states
+                    )
+                }
+            )
         self.repo.save_transition(result)
         return result
 
@@ -140,6 +157,17 @@ class WorkflowService:
         include_not_applicable: bool = False,
     ) -> TodoList:
         inst, tasks, _ = self.repo.load(instance_id)
+        # Show the expense ledger on the to-do items, as the dashboard does. The ledger has
+        # no instance_key, so a repeated task's spend is shown on its first instance.
+        spent: dict[str, Decimal] = {}
+        for entry in self.repo.expenses(instance_id):
+            spent[entry.task_id] = spent.get(entry.task_id, Decimal("0")) + entry.amount
+        with_spend: list[TaskInstanceState] = []
+        for t in tasks:
+            if t.task_id in spent:
+                t = t.model_copy(update={"actual_spent": spent.pop(t.task_id)})
+            with_spend.append(t)
+        tasks = tuple(with_spend)
         return project_todo_list(
             self._definition_for(inst),
             inst,

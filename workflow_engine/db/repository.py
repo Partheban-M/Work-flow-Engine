@@ -6,9 +6,11 @@ The core is the only source of state changes; this layer persists whatever a
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, delete, func, select
+from sqlalchemy import Engine, create_engine, delete, func, select, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from workflow_engine.core import (
@@ -36,6 +38,8 @@ def make_engine(url: str = "sqlite:///:memory:", **kwargs: Any) -> Engine:
 
         kwargs.setdefault("poolclass", StaticPool)
         kwargs.setdefault("connect_args", {"check_same_thread": False})
+    # context_json holds coerced variables (Decimal, date); store those as strings
+    kwargs.setdefault("json_serializer", lambda value: json.dumps(value, default=str))
     engine = create_engine(url, **kwargs)
     Base.metadata.create_all(engine)
     return engine
@@ -65,6 +69,15 @@ class WorkflowRepository:
         ``expected_row_version`` (from :meth:`get_row_version`) guards against a
         concurrent writer; ``None`` means create. Returns the new row version.
         """
+        try:
+            return self._save_transition(result, expected_row_version)
+        except (IntegrityError, OperationalError) as exc:
+            # a concurrent writer got there first (duplicate key, or SQLite "database is locked")
+            raise ConcurrencyError(
+                f"Instance {result.instance_state.instance_id} was changed by another request"
+            ) from exc
+
+    def _save_transition(self, result: TransitionResult, expected_row_version: int | None) -> int:
         inst = result.instance_state
         with self._sessions.begin() as s:
             row = s.get(WorkflowInstanceRow, inst.instance_id, with_for_update=True)
@@ -81,9 +94,22 @@ class WorkflowRepository:
                         f"Instance {inst.instance_id} changed "
                         f"(expected v{expected_row_version}, found v{row.row_version})"
                     )
-                for k, v in _fields(WorkflowInstanceRow, inst).items():
-                    setattr(row, k, v)
-                row.row_version += 1
+                # the version check is part of the UPDATE itself, so it also holds on
+                # databases that ignore SELECT ... FOR UPDATE (SQLite)
+                changed = s.execute(
+                    update(WorkflowInstanceRow)
+                    .where(
+                        WorkflowInstanceRow.instance_id == inst.instance_id,
+                        WorkflowInstanceRow.row_version == expected_row_version,
+                    )
+                    .values(
+                        **_fields(WorkflowInstanceRow, inst),
+                        row_version=expected_row_version + 1,
+                    )
+                )
+                if changed.rowcount != 1:
+                    raise ConcurrencyError(f"Instance {inst.instance_id} changed during save")
+                s.refresh(row)
             s.flush()
 
             s.execute(

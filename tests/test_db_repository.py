@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
@@ -107,3 +107,22 @@ def test_expenses_and_listing(repo, newres):
     assert repo.expenses("I1") == [e]
     assert [i.instance_id for i in repo.list_instances("C1")] == ["I1"]
     assert repo.list_instances("other") == []
+
+
+def test_context_with_decimal_and_date_is_saved(repo, newres):
+    """Coerced NUMBER / DATE variables must not break the JSON column."""
+    ctx = {"site": {"plot_area": Decimal("1200.5"), "start_date": date(2026, 12, 7)}}
+    r = initialize_workflow(newres, instance_id="I1", customer_id="C1", context=ctx, clock=CLOCK)
+    assert r.instance_state.context_json["site"]["plot_area"] == Decimal("1200.5")
+    repo.save_transition(r)
+    inst, _, _ = repo.load("I1")
+    assert inst.context_json["site"] == {"plot_area": "1200.5", "start_date": "2026-12-07"}
+
+
+def test_database_conflict_is_a_concurrency_error(repo, newres):
+    """A duplicate key from a racing writer is reported as a conflict, not a raw DB error."""
+    r = initialize_workflow(newres, instance_id="I1", customer_id="C1", context={}, clock=CLOCK)
+    repo.save_transition(r)
+    with pytest.raises(ConcurrencyError):
+        repo.save_transition(r, expected_row_version=1)  # same history ids a second time
+    assert repo.load("I1")[2] == 1  # nothing was half-saved

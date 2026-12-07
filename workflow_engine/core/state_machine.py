@@ -1640,11 +1640,19 @@ def apply_action(
         action.actor_role_id,
     )
     if action.context_updates:  # deep merge: nested updates keep sibling keys
-        s.set_context(
-            validate_and_coerce_context(
-                definition, merge_context(s.context, action.context_updates)
-            )
+        merged = validate_and_coerce_context(
+            definition, merge_context(s.context, action.context_updates)
         )
+        # repeated task instances (floor_1 .. floor_n) are created once, at initialisation
+        for task in definition.ordered_tasks():
+            if _repeat_keys(definition, task, merged) != _repeat_keys(definition, task, s.context):
+                raise VariableValidationError(
+                    f"The number of repeated units of task {task.task_id} cannot change "
+                    "after the case is created",
+                    code="REPEAT_COUNT_FIXED",
+                    details={"task_id": task.task_id},
+                )
+        s.set_context(merged)
 
     if action.action is TaskAction.CANCEL:
         s.close_case(InstanceStatus.CANCELLED, action.note or "CANCELLED")
