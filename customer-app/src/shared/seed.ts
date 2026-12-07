@@ -1,0 +1,308 @@
+// Demo data. "Reset demo data" rebuilds this from today's date, so the week of
+// availability and the due dates are always current.
+// Names are made up. No prices: every amount is empty and labelled "sample".
+import journeysJson from '../../data/seed/journeys.json'
+import type { CatalogueItem, Customer, Journey, Partner, Project, Slot, Task, WorkflowData } from './types'
+import { FILE_VERSION } from './types'
+import { advance } from './engine/advance'
+import { createProject } from './engine/actions'
+import { addDays, atTime } from './engine/util'
+
+export const SEED_JOURNEYS = journeysJson as unknown as Journey[]
+
+/** The four bookable blocks in a day (local time). */
+export const DAY_BLOCKS: [number, number][] = [
+  [9, 11],
+  [11, 13],
+  [14, 16],
+  [16, 18]
+]
+
+const DISTRICT = 'Coimbatore'
+
+function partner(id: string, name: string, role: Partner['role'], extra: Partial<Partner>, created: string): Partner {
+  return {
+    id,
+    name,
+    role,
+    skills: [],
+    category: '',
+    service_area: [DISTRICT],
+    contact_medium: 'whatsapp',
+    phone: '',
+    about: '',
+    onboarded: true,
+    created_at: created,
+    ...extra
+  }
+}
+
+export function buildSeed(now: string = new Date().toISOString()): WorkflowData {
+  const created = addDays(now, -40)
+  const journeys: Journey[] = JSON.parse(JSON.stringify(SEED_JOURNEYS))
+
+  const customers: Customer[] = [
+    {
+      id: 'cus_karthik',
+      name: 'Karthik Subramanian',
+      phone: '',
+      family: [
+        { id: 'fam_priya', name: 'Priya Karthik', relation: 'Wife', phone: '' },
+        { id: 'fam_subramanian', name: 'Subramanian', relation: 'Father', phone: '' }
+      ],
+      location: { district: DISTRICT, town: 'Pollachi' },
+      budget: { amount: null, label: 'sample' },
+      created_at: created
+    }
+  ]
+
+  const partners: Partner[] = [
+    partner('par_meena', 'Meena Rajan', 'coordinator', { about: 'INIHOME coordinator for Coimbatore projects.', contact_medium: 'phone_call', service_area: [DISTRICT, 'Tiruppur'] }, created),
+    partner('par_arun', 'Arun Prakash', 'architect', { skills: ['residential_design', 'site_measurement'], about: 'Architect. Designs independent houses.', contact_medium: 'email' }, created),
+    partner('par_murugan', 'Sri Murugan Building Materials', 'vendor', { category: 'building_materials', about: 'Cement, steel, sand and bricks, delivered to site.', service_area: [DISTRICT, 'Tiruppur'] }, created),
+    partner('par_kaveri', 'Kaveri Tiles and Sanitary', 'vendor', { category: 'tiles_sanitary', about: 'Floor tiles, wall tiles and bathroom fittings.' }, created),
+    partner('par_selvam', 'Selvam and team', 'labour', { skills: ['masonry', 'site_work'], about: 'Mason team for foundation, walls and roof slab.', contact_medium: 'phone_call' }, created),
+    partner('par_ravi', 'Ravi Kumar', 'labour', { skills: ['electrical_plumbing'], about: 'Electrician and plumber.' }, created),
+    partner('par_mani', 'Mani', 'labour', { skills: ['painting', 'tiling'], about: 'Painter and tile layer.', contact_medium: 'phone_call' }, created),
+    partner('par_lakshmi', 'Lakshmi Narayanan', 'quality_checker', { skills: ['building_inspection'], about: 'Freelance quality checker for house construction.' }, created),
+    partner('par_kovai', 'Kovai Paints and Hardware', 'vendor', { category: 'paints', about: 'Wall paints, primers and painting tools.' }, created),
+    partner('par_annam', 'Annam Caterers', 'vendor', { category: 'catering', about: 'Vegetarian food for family functions.', contact_medium: 'phone_call' }, created),
+    partner('par_mangalam', 'Mangalam Decorators', 'vendor', { category: 'function_services', about: 'Pandal, chairs, flowers and lighting for functions.', contact_medium: 'phone_call' }, created)
+  ]
+
+  // A week of availability from today. Mostly free, some busy, so the calendar looks real.
+  const availability: Slot[] = []
+  const busyPattern: Record<string, number[]> = {
+    par_arun: [1, 5, 11, 17, 22],
+    par_murugan: [3, 13, 20],
+    par_kaveri: [0, 8, 14, 25],
+    par_selvam: [5, 10, 15, 21],
+    par_ravi: [2, 7, 16, 23],
+    par_mani: [4, 12, 18, 26],
+    par_lakshmi: [0, 1, 8, 19, 24],
+    par_meena: [6, 13],
+    par_kovai: [2, 9, 17],
+    par_annam: [1, 6, 12, 20],
+    par_mangalam: [3, 10, 15]
+  }
+  for (const p of partners) {
+    let index = 0
+    for (let day = 0; day < 7; day++) {
+      for (const [from, to] of DAY_BLOCKS) {
+        const start = atTime(addDays(now, day), from)
+        const end = atTime(addDays(now, day), to)
+        const busy = busyPattern[p.id]?.includes(index) ?? false
+        availability.push({ id: `slt_${p.id.slice(4)}_${day}_${from}`, partner_id: p.id, start, end, status: busy ? 'busy' : 'free', booked_ref: null })
+        index++
+      }
+    }
+  }
+
+  const item = (id: string, vendor_id: string, category: string, name: string, unit: string, lead: number): CatalogueItem => ({
+    id,
+    vendor_id,
+    category,
+    name,
+    unit,
+    lead_time_days: lead,
+    price: null,
+    price_label: 'sample'
+  })
+  const catalogue: CatalogueItem[] = [
+    item('itm_cement', 'par_murugan', 'building_materials', 'Cement', 'bag (50 kg)', 1),
+    item('itm_steel', 'par_murugan', 'building_materials', 'TMT steel bars', 'tonne', 3),
+    item('itm_msand', 'par_murugan', 'building_materials', 'M-sand', 'load', 2),
+    item('itm_bricks', 'par_murugan', 'building_materials', 'Clay bricks', '1,000 pieces', 2),
+    item('itm_jelly', 'par_murugan', 'building_materials', 'Blue metal (jelly)', 'load', 2),
+    item('itm_vitrified', 'par_kaveri', 'tiles_sanitary', 'Vitrified floor tiles', 'sq ft', 4),
+    item('itm_walltile', 'par_kaveri', 'tiles_sanitary', 'Bathroom wall tiles', 'sq ft', 4),
+    item('itm_athangudi', 'par_kaveri', 'tiles_sanitary', 'Athangudi tiles', 'sq ft', 14),
+    item('itm_sanitary', 'par_kaveri', 'tiles_sanitary', 'Bathroom fittings set', 'set', 5),
+    item('itm_wallpaint', 'par_kovai', 'paints', 'Inside wall paint', 'litre', 2),
+    item('itm_primer', 'par_kovai', 'paints', 'Wall primer', 'litre', 2),
+    item('itm_lunch', 'par_annam', 'catering', 'Vegetarian lunch', 'plate', 7),
+    item('itm_chairs', 'par_mangalam', 'function_services', 'Chairs', 'piece', 3),
+    item('itm_pandal', 'par_mangalam', 'function_services', 'Pandal and lighting', 'function', 5)
+  ]
+
+  const data: WorkflowData = {
+    file_version: FILE_VERSION,
+    meta: { revision: 0, updated_at: now, updated_by: 'seed' },
+    customers,
+    partners,
+    availability,
+    catalogue,
+    journeys,
+    projects: [],
+    preferences: {
+      cus_karthik: {
+        style: 'Traditional Tamil',
+        materials: ['Athangudi tiles', 'Teak wood doors'],
+        priorities: ['Stay within budget', 'Good ventilation'],
+        contact_medium: 'whatsapp',
+        language: 'en'
+      }
+    },
+    notifications: []
+  }
+
+  // ---- one project, midway through the build journey -------------------
+  const journey = journeys.find((j) => j.id === 'build_new_house_tn')!
+  const project: Project = createProject(customers[0], journey, 'Plot 14, Mahalingapuram, Pollachi', created)
+  project.id = 'prj_karthik_home'
+  project.title = 'Our house in Pollachi'
+  project.site.plot = { length_ft: 60, width_ft: 40, facing: 'East', label: 'sample' }
+  project.site.rooms = [
+    { name: 'Living room', length_ft: 16, width_ft: 12 },
+    { name: 'Kitchen', length_ft: 10, width_ft: 10 },
+    { name: 'Bedroom 1', length_ft: 12, width_ft: 11 },
+    { name: 'Bedroom 2', length_ft: 11, width_ft: 10 },
+    { name: 'Pooja room', length_ft: 5, width_ft: 4 }
+  ]
+  project.drawings = [
+    { id: 'drw_floor', name: 'Floor plan', status: 'approved' },
+    { id: 'drw_elevation', name: 'Front elevation', status: 'approved' },
+    { id: 'drw_structure', name: 'Structure drawing', status: 'shared' },
+    { id: 'drw_electrical', name: 'Electrical layout', status: 'draft' },
+    { id: 'drw_plumbing', name: 'Plumbing layout', status: 'pending' }
+  ]
+  project.change_requests = [
+    { id: 'chg_window', text: 'Make the kitchen window wider.', raised_by: 'cus_karthik', at: addDays(now, -2), status: 'open', reply: '' }
+  ]
+  project.connections = [{ partner_id: 'par_arun', at: addDays(now, -38), medium: 'email' }]
+  data.projects.push(project)
+
+  const task = (stepId: string): Task => project.tasks.find((x) => x.step_id === stepId)!
+  const whoDid: Record<string, string> = { architect: 'par_arun', vendor: 'par_murugan', labour: 'par_selvam', quality_checker: 'par_lakshmi', coordinator: 'par_meena', customer: 'cus_karthik' }
+
+  // Finished steps, oldest first.
+  const finished = [
+    'req_share', 'req_site_visit', 'req_budget', 'des_concept', 'des_approve_plan', 'des_working',
+    'pap_land_docs', 'pap_application', 'pap_approval', 'agr_estimate', 'agr_sign', 'agr_advance',
+    'loan_docs', 'loan_apply', 'fun_gb_date', 'fun_gb_done', 'fnd_clearing', 'fnd_materials'
+  ]
+  finished.forEach((stepId, i) => {
+    const x = task(stepId)
+    const at = addDays(now, -36 + (i * 33) / finished.length)
+    const by = whoDid[x.actor_role]
+    x.state = 'done'
+    x.who = { assignee_id: by, assigned_by: x.actor_role === 'customer' ? null : 'par_meena' }
+    x.when = { due: at, start: at, end: at, slot_id: null }
+    x.where = project.site.address
+    x.medium = x.actor_role === 'customer' ? 'whatsapp' : partners.find((p) => p.id === by)!.contact_medium
+    x.history = [{ at, by, from: 'pending', to: 'done', note: 'Completed before the demo starts.' }]
+  })
+
+  // Foundation work is going on today: Selvam's team, 9 to 11.
+  const work = task('fnd_work')
+  const workSlot = availability.find((s) => s.id === 'slt_selvam_0_9')!
+  workSlot.status = 'booked'
+  workSlot.booked_ref = { kind: 'task', project_id: project.id, id: work.id }
+  const started = atTime(now, 9)
+  work.state = 'in_progress'
+  work.who = { assignee_id: 'par_selvam', assigned_by: 'par_meena' }
+  work.when = { due: atTime(addDays(now, 1), 18), start: workSlot.start, end: workSlot.end, slot_id: workSlot.id }
+  work.where = project.site.address
+  work.medium = 'phone_call'
+  work.history = [
+    { at: addDays(now, -2), by: 'engine', from: 'pending', to: 'ready' },
+    { at: addDays(now, -2), by: 'par_meena', from: 'ready', to: 'assigned', note: 'Selvam and team are free first.' },
+    { at: addDays(now, -1), by: 'par_selvam', from: 'assigned', to: 'accepted' },
+    { at: started, by: 'par_selvam', from: 'accepted', to: 'in_progress' }
+  ]
+
+  // Let the engine open everything that is now unlocked.
+  advance(data, now)
+
+  // Make the demo show each kind of pop-up: one payment late, one approval due today.
+  task('fnd_payment').when.due = atTime(addDays(now, -1), 18)
+  const inFiveHours = new Date(new Date(now).getTime() + 5 * 60 * 60 * 1000).toISOString()
+  const endOfToday = atTime(now, 23, 59)
+  task('str_approve_list').when.due = inFiveHours < endOfToday ? inFiveHours : endOfToday
+  task('fin_flooring_choice').when.due = atTime(addDays(now, 2), 18)
+
+  // Karthik asked his father to decide the house-warming time, so the demo shows a handed-over to-do.
+  const handed = task('fun_hw_plan')
+  handed.delegate = { to: 'fam_subramanian', by: 'cus_karthik', at: addDays(now, -1), note: 'Appa, please decide this with the family.' }
+  data.notifications.push({
+    id: 'ntf_seed_delegated',
+    to: { kind: 'customer', id: 'fam_subramanian' },
+    severity: 'critical',
+    type: 'delegated',
+    message: 'Karthik Subramanian asked you to do this: Choose when to hold the house-warming',
+    ref: { project_id: project.id, task_id: handed.id },
+    read: false,
+    at: addDays(now, -1)
+  })
+
+  // Appointments: one confirmed with the architect, one waiting for the tile vendor.
+  const book = (slotId: string, id: string): Slot => {
+    const slot = availability.find((s) => s.id === slotId)!
+    slot.status = 'booked'
+    slot.booked_ref = { kind: 'appointment', project_id: project.id, id }
+    return slot
+  }
+  const a1 = book('slt_arun_1_14', 'apt_arun_review')
+  const a2 = book('slt_kaveri_2_11', 'apt_kaveri_tiles')
+  project.appointments = [
+    {
+      id: 'apt_arun_review',
+      partner_id: 'par_arun',
+      customer_id: 'cus_karthik',
+      slot_id: a1.id,
+      start: a1.start,
+      end: a1.end,
+      state: 'accepted',
+      proposed_slot_id: null,
+      purpose: 'Review the electrical layout',
+      medium: 'in_person',
+      where: project.site.address,
+      step_id: null,
+      history: [
+        { at: addDays(now, -1), by: 'cus_karthik', state: 'requested' },
+        { at: addDays(now, -1), by: 'par_arun', state: 'accepted' }
+      ]
+    },
+    {
+      id: 'apt_kaveri_tiles',
+      partner_id: 'par_kaveri',
+      customer_id: 'cus_karthik',
+      slot_id: a2.id,
+      start: a2.start,
+      end: a2.end,
+      state: 'requested',
+      proposed_slot_id: null,
+      purpose: 'See Athangudi tile samples',
+      medium: 'in_person',
+      where: project.site.address,
+      step_id: null,
+      history: [{ at: now, by: 'cus_karthik', state: 'requested' }]
+    }
+  ]
+  data.notifications.push({
+    id: 'ntf_seed_apt',
+    to: { kind: 'partner', id: 'par_kaveri' },
+    severity: 'critical',
+    type: 'appointment_request',
+    message: 'Karthik Subramanian asked for an appointment: See Athangudi tile samples',
+    ref: { project_id: project.id, appointment_id: 'apt_kaveri_tiles' },
+    read: false,
+    at: now
+  })
+
+  advance(data, now)
+  return data
+}
+
+/** Light check that a parsed file has the sections the apps need. */
+export function checkShape(data: unknown): string | null {
+  if (!data || typeof data !== 'object') return 'The file is not a JSON object.'
+  const d = data as Record<string, unknown>
+  if (d.file_version !== FILE_VERSION) return `file_version must be ${FILE_VERSION}.`
+  for (const key of ['customers', 'partners', 'availability', 'catalogue', 'journeys', 'projects', 'notifications']) {
+    if (!Array.isArray(d[key])) return `"${key}" must be a list.`
+  }
+  if (!d.preferences || typeof d.preferences !== 'object') return '"preferences" is missing.'
+  if (!d.meta || typeof d.meta !== 'object') return '"meta" is missing.'
+  return null
+}
