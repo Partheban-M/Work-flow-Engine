@@ -2,34 +2,121 @@
 
 The core is the only source of state changes; this layer persists whatever a
 :class:`TransitionResult` contains and reads it back as contracts.
+
+Database errors are classified once, here (:func:`_classify`):
+
+* a lost race (stale ``row_version``, duplicate key from a concurrent create) or a lock /
+  deadlock / serialization failure -> :class:`ConcurrencyError` (HTTP 409, safe to retry);
+* anything else (missing table, connection lost, disk full, constraint bug ...) ->
+  :class:`PersistenceError` (HTTP 500). It is never reported as a conflict.
 """
 
 from __future__ import annotations
 
+import functools
 import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, delete, func, select, update
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy import Engine, create_engine, func, select, update
+from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from workflow_engine.core import (
     ExpenseEntry,
+    ExternalAction,
     StatusHistoryEvent,
     TaskInstanceState,
     TransitionResult,
     WorkflowInstanceState,
 )
 
-from .models import Base, ExpenseRow, StatusHistoryRow, TaskInstanceRow, WorkflowInstanceRow
+from .models import (
+    Base,
+    ExpenseRow,
+    ExternalActionRow,
+    StatusHistoryRow,
+    TaskInstanceRow,
+    WorkflowInstanceRow,
+)
+
+log = logging.getLogger(__name__)
 
 
 class InstanceNotFoundError(LookupError):
     code = "INSTANCE_NOT_FOUND"
 
 
+class ExternalActionNotFoundError(LookupError):
+    code = "EXTERNAL_ACTION_NOT_FOUND"
+
+
 class ConcurrencyError(RuntimeError):
+    """Another request changed the same data first, or the database is busy. Retry."""
+
     code = "CONCURRENT_MODIFICATION"
+
+
+class DatabaseBusyError(ConcurrencyError):
+    """A lock wait, deadlock or serialization failure. Retry."""
+
+    code = "DATABASE_BUSY"
+
+
+class PersistenceError(RuntimeError):
+    """An unexpected database failure. Not a conflict: retrying will usually not help."""
+
+    code = "DATABASE_ERROR"
+
+
+# SQLSTATE classes / codes and driver messages that mean "lost a race" or "busy".
+_UNIQUE_SQLSTATES = frozenset({"23505"})  # unique_violation (PostgreSQL, standard)
+_BUSY_SQLSTATES = frozenset({"40001", "40P01", "55P03"})  # serialization, deadlock, lock n/a
+_UNIQUE_MESSAGES = ("unique constraint failed", "duplicate key", "duplicate entry")
+_BUSY_MESSAGES = (
+    "database is locked",
+    "database table is locked",
+    "deadlock",
+    "lock wait timeout",
+    "could not obtain lock",
+    "could not serialize",
+)
+
+
+def _sqlstate(exc: DBAPIError) -> str | None:
+    orig = exc.orig
+    return getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+
+
+def _classify(exc: SQLAlchemyError) -> Exception:
+    """Map a SQLAlchemy error to ConcurrencyError / DatabaseBusyError / PersistenceError."""
+    if isinstance(exc, DBAPIError):
+        state = _sqlstate(exc)
+        message = str(exc.orig).lower()
+        if isinstance(exc, IntegrityError) and (
+            state in _UNIQUE_SQLSTATES or any(m in message for m in _UNIQUE_MESSAGES)
+        ):
+            return ConcurrencyError("The record was changed by another request")
+        if state in _BUSY_SQLSTATES or any(m in message for m in _BUSY_MESSAGES):
+            return DatabaseBusyError("The database is busy; retry the request")
+    log.error("Unexpected database error", exc_info=exc)
+    return PersistenceError("A database error occurred")
+
+
+def _db_errors[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+    """Translate SQLAlchemy errors raised inside a repository method."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            return fn(*args, **kwargs)
+        except SQLAlchemyError as exc:
+            raise _classify(exc) from exc
+
+    return wrapper
 
 
 def make_engine(url: str = "sqlite:///:memory:", **kwargs: Any) -> Engine:
@@ -55,29 +142,48 @@ def _contract(contract_cls: type, row: Any) -> Any:
     return contract_cls.model_validate({k: getattr(row, k) for k in names if hasattr(row, k)})
 
 
+@dataclass(frozen=True)
+class ExternalActionRecord:
+    """A stored external action: the core's :class:`ExternalAction` plus outbox state."""
+
+    external_action_id: int
+    instance_id: str
+    status: str
+    created_at: datetime
+    completed_at: datetime | None
+    completed_by_user_id: str | None
+    action: ExternalAction
+
+
+def _external_record(row: ExternalActionRow) -> ExternalActionRecord:
+    return ExternalActionRecord(
+        external_action_id=row.external_action_id,
+        instance_id=row.instance_id,
+        status=row.status,
+        created_at=row.created_at,
+        completed_at=row.completed_at,
+        completed_by_user_id=row.completed_by_user_id,
+        action=_contract(ExternalAction, row),
+    )
+
+
 class WorkflowRepository:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
         self._sessions = sessionmaker(engine, expire_on_commit=False)
 
     # ------------------------------------------------------------------ writes
+    @_db_errors
     def save_transition(
         self, result: TransitionResult, *, expected_row_version: int | None = None
     ) -> int:
-        """Upsert instance + all task instances, append history events.
+        """Upsert the instance and its task instances, append history events and queue
+        external actions, in one transaction.
 
         ``expected_row_version`` (from :meth:`get_row_version`) guards against a
         concurrent writer; ``None`` means create. Returns the new row version.
+        Only task rows whose values changed are written.
         """
-        try:
-            return self._save_transition(result, expected_row_version)
-        except (IntegrityError, OperationalError) as exc:
-            # a concurrent writer got there first (duplicate key, or SQLite "database is locked")
-            raise ConcurrencyError(
-                f"Instance {result.instance_state.instance_id} was changed by another request"
-            ) from exc
-
-    def _save_transition(self, result: TransitionResult, expected_row_version: int | None) -> int:
         inst = result.instance_state
         with self._sessions.begin() as s:
             row = s.get(WorkflowInstanceRow, inst.instance_id, with_for_update=True)
@@ -112,13 +218,10 @@ class WorkflowRepository:
                 s.refresh(row)
             s.flush()
 
-            s.execute(
-                delete(TaskInstanceRow).where(TaskInstanceRow.instance_id == inst.instance_id)
+            self._sync_tasks(
+                s, inst.instance_id, result.task_states, new=expected_row_version is None
             )
-            s.add_all(
-                TaskInstanceRow(**_fields(TaskInstanceRow, t), seq=i)
-                for i, t in enumerate(result.task_states)
-            )
+
             next_seq = (
                 s.scalar(
                     select(func.max(StatusHistoryRow.seq)).where(
@@ -131,13 +234,73 @@ class WorkflowRepository:
                 StatusHistoryRow(**_fields(StatusHistoryRow, e), seq=next_seq + i + 1)
                 for i, e in enumerate(result.events)
             )
+            s.add_all(
+                ExternalActionRow(
+                    **a.model_dump(mode="python"),
+                    instance_id=inst.instance_id,
+                    status="PENDING",
+                    created_at=inst.updated_at,
+                )
+                for a in result.external_actions
+            )
             return row.row_version
 
+    @staticmethod
+    def _sync_tasks(
+        s: Session, instance_id: str, task_states: tuple[TaskInstanceState, ...], *, new: bool
+    ) -> None:
+        """Insert new, update changed and delete vanished task rows; leave the rest alone."""
+        existing: dict[str, TaskInstanceRow] = (
+            {}
+            if new
+            else {
+                r.task_instance_id: r
+                for r in s.scalars(
+                    select(TaskInstanceRow).where(TaskInstanceRow.instance_id == instance_id)
+                )
+            }
+        )
+        for seq, state in enumerate(task_states):
+            values = {**_fields(TaskInstanceRow, state), "seq": seq}
+            row = existing.pop(state.task_instance_id, None)
+            if row is None:
+                s.add(TaskInstanceRow(**values))
+                continue
+            for key, value in values.items():
+                if getattr(row, key) != value:
+                    setattr(row, key, value)  # the ORM updates only rows with changes
+        for gone in existing.values():
+            s.delete(gone)
+
+    @_db_errors
     def add_expense(self, expense: ExpenseEntry) -> None:
         with self._sessions.begin() as s:
             if s.get(WorkflowInstanceRow, expense.instance_id) is None:
                 raise InstanceNotFoundError(expense.instance_id)
             s.add(ExpenseRow(**_fields(ExpenseRow, expense)))
+
+    @_db_errors
+    def complete_external_action(
+        self,
+        instance_id: str,
+        external_action_id: int,
+        *,
+        completed_at: datetime,
+        completed_by_user_id: str | None = None,
+    ) -> ExternalActionRecord:
+        """Mark an external action DONE. Completing a DONE action again changes nothing."""
+        with self._sessions.begin() as s:
+            row = s.get(ExternalActionRow, external_action_id)
+            if row is None or row.instance_id != instance_id:
+                raise ExternalActionNotFoundError(
+                    f"External action {external_action_id} of instance {instance_id}"
+                )
+            if row.status != "DONE":
+                row.status = "DONE"
+                row.completed_at = completed_at
+                row.completed_by_user_id = completed_by_user_id
+            s.flush()
+            return _external_record(row)
 
     # ------------------------------------------------------------------ reads
     def _instance_row(self, s: Session, instance_id: str) -> WorkflowInstanceRow:
@@ -146,10 +309,12 @@ class WorkflowRepository:
             raise InstanceNotFoundError(instance_id)
         return row
 
+    @_db_errors
     def get_row_version(self, instance_id: str) -> int:
         with self._sessions() as s:
             return self._instance_row(s, instance_id).row_version
 
+    @_db_errors
     def load(
         self, instance_id: str
     ) -> tuple[WorkflowInstanceState, tuple[TaskInstanceState, ...], int]:
@@ -167,6 +332,7 @@ class WorkflowRepository:
                 row.row_version,
             )
 
+    @_db_errors
     def list_instances(self, customer_id: str | None = None) -> list[WorkflowInstanceState]:
         with self._sessions() as s:
             q = select(WorkflowInstanceRow).order_by(WorkflowInstanceRow.created_at)
@@ -174,6 +340,18 @@ class WorkflowRepository:
                 q = q.where(WorkflowInstanceRow.customer_id == customer_id)
             return [_contract(WorkflowInstanceState, r) for r in s.scalars(q)]
 
+    @_db_errors
+    def definition_keys_in_use(self) -> set[tuple[str, str]]:
+        """``(workflow_id, workflow_version)`` of every stored instance."""
+        with self._sessions() as s:
+            rows = s.execute(
+                select(
+                    WorkflowInstanceRow.workflow_id, WorkflowInstanceRow.workflow_version
+                ).distinct()
+            )
+            return {(wid, ver) for wid, ver in rows}
+
+    @_db_errors
     def history(self, instance_id: str) -> list[StatusHistoryEvent]:
         with self._sessions() as s:
             self._instance_row(s, instance_id)
@@ -184,6 +362,7 @@ class WorkflowRepository:
             )
             return [_contract(StatusHistoryEvent, r) for r in rows]
 
+    @_db_errors
     def expenses(self, instance_id: str) -> list[ExpenseEntry]:
         with self._sessions() as s:
             rows = s.scalars(
@@ -192,3 +371,18 @@ class WorkflowRepository:
                 .order_by(ExpenseRow.recorded_at)
             )
             return [_contract(ExpenseEntry, r) for r in rows]
+
+    @_db_errors
+    def external_actions(
+        self, instance_id: str, status: str | None = None
+    ) -> list[ExternalActionRecord]:
+        with self._sessions() as s:
+            self._instance_row(s, instance_id)
+            q = (
+                select(ExternalActionRow)
+                .where(ExternalActionRow.instance_id == instance_id)
+                .order_by(ExternalActionRow.external_action_id)
+            )
+            if status:
+                q = q.where(ExternalActionRow.status == status)
+            return [_external_record(r) for r in s.scalars(q)]
