@@ -37,6 +37,7 @@ from workflow_engine.core import (
 )
 from workflow_engine.db import (
     ConcurrencyError,
+    ExpenseRecord,
     ExternalActionNotFoundError,
     InstanceNotFoundError,
     PersistenceError,
@@ -44,10 +45,14 @@ from workflow_engine.db import (
     make_engine,
 )
 
+from .authorization import RoleNotPermittedError
 from .service import (
     DefinitionKey,
     DefinitionNotFoundError,
     DefinitionReloadError,
+    InstanceKeyRequiredError,
+    InvalidWaiverApproverError,
+    WaiverApprovalsIncompleteError,
     WorkflowService,
 )
 
@@ -70,9 +75,44 @@ class CreateInstanceBody(BaseModel):
 
 class ExpenseBody(BaseModel):
     task_id: str
+    #: the instance of a repeated task (``floor_2``); required when it has several
+    instance_key: str | None = None
     amount: Annotated[Money, Field(gt=0)]
     category: str | None = None
     description: str | None = None
+
+
+class ExpenseOut(ExpenseEntry):
+    """:class:`ExpenseEntry` (unchanged core contract) plus the task instance it is for."""
+
+    instance_key: str | None = None
+
+    @classmethod
+    def of(cls, record: ExpenseRecord) -> ExpenseOut:
+        data = record.entry.model_dump()
+        return cls.model_validate({**data, "instance_key": record.instance_key})
+
+
+class WaiverApprovalBody(BaseModel):
+    task_id: str
+    instance_key: str | None = None
+    #: the approving role; must be one of the task's waiver roles
+    role_id: str
+    approved_by_user_id: str | None = None
+    note: str | None = None
+
+
+class WaiverApprovalOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    waiver_approval_id: int
+    instance_id: str
+    task_id: str
+    instance_key: str | None = None
+    role_id: str
+    approved_by_user_id: str | None = None
+    note: str | None = None
+    approved_at: datetime
 
 
 class WorkflowSummary(BaseModel):
@@ -110,8 +150,12 @@ class WaiverApprovalsNotAcceptedError(PermissionError):
 def _status_for(exc: Exception) -> int:
     if isinstance(exc, PersistenceError):
         return 500
-    if isinstance(exc, WaiverApprovalsNotAcceptedError):
+    if isinstance(
+        exc, (WaiverApprovalsNotAcceptedError, RoleNotPermittedError, InvalidWaiverApproverError)
+    ):
         return 403
+    if isinstance(exc, InstanceKeyRequiredError):
+        return 422
     if isinstance(
         exc,
         (
@@ -124,7 +168,13 @@ def _status_for(exc: Exception) -> int:
         return 404
     if isinstance(
         exc,
-        (ConcurrencyError, InvalidTransitionError, HardStopViolationError, DefinitionReloadError),
+        (
+            ConcurrencyError,
+            InvalidTransitionError,
+            HardStopViolationError,
+            DefinitionReloadError,
+            WaiverApprovalsIncompleteError,
+        ),
     ):
         return 409
     if isinstance(exc, VariableValidationError):
@@ -165,6 +215,10 @@ def create_app(
     @app.exception_handler(ExternalActionNotFoundError)
     @app.exception_handler(DefinitionReloadError)
     @app.exception_handler(PersistenceError)
+    @app.exception_handler(RoleNotPermittedError)
+    @app.exception_handler(InvalidWaiverApproverError)
+    @app.exception_handler(WaiverApprovalsIncompleteError)
+    @app.exception_handler(InstanceKeyRequiredError)
     async def _service_error(_: Request, exc: Exception) -> JSONResponse:
         # PersistenceError carries a generic message; the cause is logged, not returned
         code = getattr(exc, "code", type(exc).__name__)
@@ -231,9 +285,32 @@ def create_app(
     def history(instance_id: str) -> list[StatusHistoryEvent]:
         return service.history(instance_id)
 
-    @app.post("/instances/{instance_id}/expenses", response_model=ExpenseEntry, status_code=201)
-    def add_expense(instance_id: str, body: ExpenseBody) -> ExpenseEntry:
-        return service.add_expense(instance_id, **body.model_dump())
+    @app.post("/instances/{instance_id}/expenses", response_model=ExpenseOut, status_code=201)
+    def add_expense(instance_id: str, body: ExpenseBody) -> ExpenseOut:
+        return ExpenseOut.of(service.add_expense(instance_id, **body.model_dump()))
+
+    @app.get("/instances/{instance_id}/expenses", response_model=list[ExpenseOut])
+    def list_expenses(instance_id: str) -> list[ExpenseOut]:
+        return [ExpenseOut.of(r) for r in service.expenses(instance_id)]
+
+    @app.post(
+        "/instances/{instance_id}/waiver-approvals",
+        response_model=WaiverApprovalOut,
+        status_code=201,
+    )
+    def record_waiver_approval(instance_id: str, body: WaiverApprovalBody) -> WaiverApprovalOut:
+        """Record one role's approval; a later WAIVE uses the stored approvals."""
+        record = service.record_waiver_approval(instance_id, **body.model_dump())
+        return WaiverApprovalOut.model_validate(record)
+
+    @app.get("/instances/{instance_id}/waiver-approvals", response_model=list[WaiverApprovalOut])
+    def waiver_approvals(
+        instance_id: str, task_id: str | None = None, instance_key: str | None = None
+    ) -> list[WaiverApprovalOut]:
+        return [
+            WaiverApprovalOut.model_validate(r)
+            for r in service.waiver_approvals(instance_id, task_id, instance_key)
+        ]
 
     @app.get("/instances/{instance_id}/external-actions", response_model=list[ExternalActionOut])
     def external_actions(

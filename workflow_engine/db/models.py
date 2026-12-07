@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import JSON, ForeignKey, Index, Integer, Numeric, String, Text
+from sqlalchemy import JSON, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import DateTime, TypeDecorator
 
@@ -111,6 +111,9 @@ class ExpenseRow(Base):
         ForeignKey("workflow_instances.instance_id", ondelete="CASCADE"), index=True
     )
     task_id: Mapped[str] = mapped_column(String(64))
+    #: the task instance the money was spent on (``floor_2`` ...); ``None`` for a single
+    #: task and for rows written before this column existed (shown on the first instance)
+    instance_key: Mapped[str | None] = mapped_column(String(64))
     amount: Mapped[Decimal] = mapped_column(Money)
     category: Mapped[str | None] = mapped_column(String(64))
     description: Mapped[str | None] = mapped_column(Text)
@@ -142,3 +145,29 @@ class ExternalActionRow(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime)
     completed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     completed_by_user_id: Mapped[str | None] = mapped_column(String(128))
+
+
+class WaiverApprovalRow(Base):
+    """One role's approval to waive a task instance's hard stop / WITH_WAIVER skip.
+
+    ``instance_key`` is stored as ``""`` for a task without repeats, so that the unique
+    constraint also holds on databases where NULLs never collide.
+    """
+
+    __tablename__ = "waiver_approvals"
+    __table_args__ = (
+        UniqueConstraint(
+            "instance_id", "task_id", "instance_key", "role_id", name="uq_waiver_approval"
+        ),
+    )
+
+    waiver_approval_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    instance_id: Mapped[str] = mapped_column(
+        ForeignKey("workflow_instances.instance_id", ondelete="CASCADE"), index=True
+    )
+    task_id: Mapped[str] = mapped_column(String(64))
+    instance_key: Mapped[str] = mapped_column(String(64), default="")
+    role_id: Mapped[str] = mapped_column(String(64))
+    approved_by_user_id: Mapped[str | None] = mapped_column(String(128))
+    note: Mapped[str | None] = mapped_column(Text)
+    approved_at: Mapped[datetime] = mapped_column(UtcDateTime)

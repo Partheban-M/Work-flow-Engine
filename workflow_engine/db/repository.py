@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, func, select, update
+from sqlalchemy import Engine, create_engine, func, inspect, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -40,6 +40,7 @@ from .models import (
     ExternalActionRow,
     StatusHistoryRow,
     TaskInstanceRow,
+    WaiverApprovalRow,
     WorkflowInstanceRow,
 )
 
@@ -64,6 +65,12 @@ class DatabaseBusyError(ConcurrencyError):
     """A lock wait, deadlock or serialization failure. Retry."""
 
     code = "DATABASE_BUSY"
+
+
+class WaiverApprovalExistsError(ConcurrencyError):
+    """The role already approved this waiver."""
+
+    code = "WAIVER_APPROVAL_EXISTS"
 
 
 class PersistenceError(RuntimeError):
@@ -129,7 +136,25 @@ def make_engine(url: str = "sqlite:///:memory:", **kwargs: Any) -> Engine:
     kwargs.setdefault("json_serializer", lambda value: json.dumps(value, default=str))
     engine = create_engine(url, **kwargs)
     Base.metadata.create_all(engine)
+    _add_missing_columns(engine)
     return engine
+
+
+#: columns added after the first release: table -> (column, DDL type)
+_ADDED_COLUMNS = {"expenses": (("instance_key", "VARCHAR(64)"),)}
+
+
+def _add_missing_columns(engine: Engine) -> None:
+    """``create_all`` does not alter existing tables; add new nullable columns to them."""
+    insp = inspect(engine)
+    for table, columns in _ADDED_COLUMNS.items():
+        if not insp.has_table(table):
+            continue
+        present = {c["name"] for c in insp.get_columns(table)}
+        with engine.begin() as conn:
+            for name, ddl in columns:
+                if name not in present:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
 
 
 def _fields(model_cls: type, contract: Any) -> dict[str, Any]:
@@ -153,6 +178,39 @@ class ExternalActionRecord:
     completed_at: datetime | None
     completed_by_user_id: str | None
     action: ExternalAction
+
+
+@dataclass(frozen=True)
+class ExpenseRecord:
+    """A stored expense: the core's :class:`ExpenseEntry` plus the task instance it is for."""
+
+    entry: ExpenseEntry
+    instance_key: str | None
+
+
+@dataclass(frozen=True)
+class WaiverApprovalRecord:
+    waiver_approval_id: int
+    instance_id: str
+    task_id: str
+    instance_key: str | None
+    role_id: str
+    approved_by_user_id: str | None
+    note: str | None
+    approved_at: datetime
+
+
+def _waiver_record(row: WaiverApprovalRow) -> WaiverApprovalRecord:
+    return WaiverApprovalRecord(
+        waiver_approval_id=row.waiver_approval_id,
+        instance_id=row.instance_id,
+        task_id=row.task_id,
+        instance_key=row.instance_key or None,
+        role_id=row.role_id,
+        approved_by_user_id=row.approved_by_user_id,
+        note=row.note,
+        approved_at=row.approved_at,
+    )
 
 
 def _external_record(row: ExternalActionRow) -> ExternalActionRecord:
@@ -273,11 +331,57 @@ class WorkflowRepository:
             s.delete(gone)
 
     @_db_errors
-    def add_expense(self, expense: ExpenseEntry) -> None:
+    def add_expense(self, expense: ExpenseEntry, *, instance_key: str | None = None) -> None:
         with self._sessions.begin() as s:
             if s.get(WorkflowInstanceRow, expense.instance_id) is None:
                 raise InstanceNotFoundError(expense.instance_id)
-            s.add(ExpenseRow(**_fields(ExpenseRow, expense)))
+            s.add(ExpenseRow(**_fields(ExpenseRow, expense), instance_key=instance_key))
+
+    @_db_errors
+    def add_waiver_approval(
+        self,
+        *,
+        instance_id: str,
+        task_id: str,
+        instance_key: str | None,
+        role_id: str,
+        approved_at: datetime,
+        approved_by_user_id: str | None = None,
+        note: str | None = None,
+    ) -> WaiverApprovalRecord:
+        """Store one role's waiver approval; :class:`WaiverApprovalExistsError` if the role
+        already approved this task instance."""
+        try:
+            with self._sessions.begin() as s:
+                self._instance_row(s, instance_id)
+                dup = s.scalar(
+                    select(WaiverApprovalRow.waiver_approval_id).where(
+                        WaiverApprovalRow.instance_id == instance_id,
+                        WaiverApprovalRow.task_id == task_id,
+                        WaiverApprovalRow.instance_key == (instance_key or ""),
+                        WaiverApprovalRow.role_id == role_id,
+                    )
+                )
+                if dup is not None:
+                    raise WaiverApprovalExistsError(
+                        f"Role {role_id} already approved the waiver of {task_id}"
+                    )
+                row = WaiverApprovalRow(
+                    instance_id=instance_id,
+                    task_id=task_id,
+                    instance_key=instance_key or "",
+                    role_id=role_id,
+                    approved_by_user_id=approved_by_user_id,
+                    note=note,
+                    approved_at=approved_at,
+                )
+                s.add(row)
+                s.flush()
+                return _waiver_record(row)
+        except IntegrityError as exc:  # a concurrent duplicate
+            raise WaiverApprovalExistsError(
+                f"Role {role_id} already approved the waiver of {task_id}"
+            ) from exc
 
     @_db_errors
     def complete_external_action(
@@ -371,6 +475,39 @@ class WorkflowRepository:
                 .order_by(ExpenseRow.recorded_at)
             )
             return [_contract(ExpenseEntry, r) for r in rows]
+
+    @_db_errors
+    def expense_records(self, instance_id: str) -> list[ExpenseRecord]:
+        """Expenses with the task instance (``instance_key``) each was recorded against."""
+        with self._sessions() as s:
+            rows = s.scalars(
+                select(ExpenseRow)
+                .where(ExpenseRow.instance_id == instance_id)
+                .order_by(ExpenseRow.recorded_at)
+            )
+            return [ExpenseRecord(_contract(ExpenseEntry, r), r.instance_key) for r in rows]
+
+    @_db_errors
+    def waiver_approvals(
+        self,
+        instance_id: str,
+        task_id: str | None = None,
+        instance_key: str | None = None,
+    ) -> list[WaiverApprovalRecord]:
+        """Stored waiver approvals; with ``task_id``, only that task instance's."""
+        with self._sessions() as s:
+            self._instance_row(s, instance_id)
+            q = (
+                select(WaiverApprovalRow)
+                .where(WaiverApprovalRow.instance_id == instance_id)
+                .order_by(WaiverApprovalRow.waiver_approval_id)
+            )
+            if task_id is not None:
+                q = q.where(
+                    WaiverApprovalRow.task_id == task_id,
+                    WaiverApprovalRow.instance_key == (instance_key or ""),
+                )
+            return [_waiver_record(r) for r in s.scalars(q)]
 
     @_db_errors
     def external_actions(
