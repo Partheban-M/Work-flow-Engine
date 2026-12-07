@@ -4,6 +4,7 @@ import { projectOf } from '@shared/engine/selectors'
 import { useStore } from '../store'
 import { Icon } from '@ui/icons'
 import { Avatar } from '@ui/people'
+import { OfflineBanner } from '@ui/Backend'
 
 /** No login in the demo: pick your face. Family members and friends are listed under the customer they help. */
 export function Welcome({ onPick, onNew }: { onPick: (customerId: string, memberId: string | null) => void; onNew: () => void }): ReactNode {
@@ -11,6 +12,7 @@ export function Welcome({ onPick, onNew }: { onPick: (customerId: string, member
   if (!data) return null
   return (
     <div className="screen" style={{ height: '100%' }}>
+      <OfflineBanner />
       <div className="page center-page">
         <div className="brand">INIHOME</div>
         <div className="stack tight">
@@ -27,20 +29,22 @@ export function Welcome({ onPick, onNew }: { onPick: (customerId: string, member
           const project = projectOf(data, c.id)
           const journey = project && data.journeys.find((j) => j.id === project.journey_id)
           // integrated mode: a journey started on another device has no name here, only the service's customer id
+          // integrated mode: a name kept on this computer whose journey the service does not return (service down, or another database)
+          const noJourney = !!data.meta.backend && !project
           const unknown = !!data.meta.backend && c.name === c.id
           return (
             <div key={c.id} className="list">
-              <button className="item" onClick={() => onPick(c.id, null)}>
+              <button className="item" disabled={noJourney} onClick={() => onPick(c.id, null)}>
                 <Avatar id={c.id} name={c.name} role="customer" size={52} />
                 <span className="grow">
                   <span className="item-title" style={{ display: 'block' }}>{unknown ? t('backend.welcome_other_device') : c.name}</span>
-                  <span className="small" style={{ display: 'block' }}>{lt(journey?.title)}</span>
+                  <span className="small" style={{ display: 'block' }}>{noJourney ? t('backend.welcome_no_journey') : lt(journey?.title)}</span>
                   {unknown && <span className="tiny" style={{ display: 'block', overflowWrap: 'anywhere' }}>{t('backend.welcome_other_device_hint', { id: c.id })}</span>}
                 </span>
                 <Icon name="next" />
               </button>
               {c.family.map((m) => (
-                <button key={m.id} className="item" onClick={() => onPick(c.id, m.id)}>
+                <button key={m.id} className="item" disabled={noJourney} onClick={() => onPick(c.id, m.id)}>
                   <Avatar id={m.id} name={m.name} role="family" size={52} />
                   <span className="grow">
                     <span className="item-title" style={{ display: 'block' }}>{m.name}</span>

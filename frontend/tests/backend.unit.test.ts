@@ -117,6 +117,8 @@ describe('mapping', () => {
     for (const other of ['R_CONTRACTOR', 'R_LEGAL', 'R_SELLER', 'R_PROJECT_MANAGER', null]) expect(actorRoleFor(other)).not.toBe('customer')
     expect(roleLabel('R_SUB_REGISTRAR')).toBe('Sub registrar')
     expect(roleLabel('R_LEGAL')).toBe('Legal')
+    expect(roleLabel('R_QA_ENGINEER')).toBe('QA engineer')
+    expect(roleLabel('R_GOVT_AUTHORITY')).toBe('Government authority')
     expect(roleLabel(null)).toBe('')
   })
 

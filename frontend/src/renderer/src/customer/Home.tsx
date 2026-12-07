@@ -39,7 +39,8 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
       <header className="head">
         <Avatar id={viewer.id} name={viewer.name} role={viewer.member ? 'family' : 'customer'} size={52} />
         <div className="stack tight grow" style={{ gap: 2 }}>
-          <span className="small">{t('customer.home.hello', { name: viewer.name.split(' ')[0] })}</span>
+          <span className="small">{/* integrated mode: a journey from another device has only the service's customer id, which is not a name */}
+            {data.meta.backend && viewer.name === viewer.id ? t('customer.home.hello_plain') : t('customer.home.hello', { name: viewer.name.split(' ')[0] })}</span>
           {!longTitle && <h1 className="display">{project.title}</h1>}
           {viewer.member && <span className="small">{t('customer.home.helping', { name: viewer.customer.name })}</span>}
         </div>

@@ -102,7 +102,7 @@ Words become filled details in one function, `understand(text, fields)` in
 | Either, with `INIHOME_DATA_DIR=/some/folder` | in `/some/folder` |
 
 Next to it are `product_library.json` (the sample catalogue, created on first start) and
-`attachments/`. The **Me** tab shows the exact path. In demo mode it also has
+`attachments/`. In demo mode the **Me** tab shows the exact path and has
 **Reset demo data**.
 
 ## Folder map

@@ -1,10 +1,9 @@
 // Pieces shown only in integrated mode, when the data comes from the workflow service.
-import { useEffect, useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import type { BackendLink, Project, Task } from '@shared/types'
 import { t } from '@shared/strings'
 import { roleLabel } from '@shared/backend/mapping'
 import { useStore } from '../store'
-import { port } from '../port'
 import { Field } from './kit'
 import { Icon } from './icons'
 import { ago } from './format'
@@ -45,10 +44,6 @@ export function OfflineBanner(): ReactNode {
 /** Me tab: where the data comes from, and that there is no sign-in yet. */
 export function BackendPanel({ gaps }: { gaps: string[] }): ReactNode {
   const backend = useBackend()
-  const [path, setPath] = useState('')
-  useEffect(() => {
-    void port.info().then((i) => setPath(i.dataPath))
-  }, [])
   if (!backend) return null
   return (
     <div className="card stack">
@@ -57,16 +52,12 @@ export function BackendPanel({ gaps }: { gaps: string[] }): ReactNode {
         <p className="small">{t('backend.hint')}</p>
       </div>
       <dl className="facts">
-        <dt>{t('backend.address')}</dt>
-        <dd style={{ wordBreak: 'break-all' }}>{backend.url}</dd>
         <dt>{t('backend.connected')}</dt>
         <dd>
           <span className={`chip ${backend.reachable ? 'done' : 'blocked'}`}>{t(backend.reachable ? 'backend.state_ok' : 'backend.state_down')}</span>
         </dd>
         <dt>{t('backend.auth')}</dt>
         <dd>{t('backend.auth_none')}</dd>
-        <dt>{t('backend.profile_file')}</dt>
-        <dd className="tiny" style={{ wordBreak: 'break-all', fontWeight: 400 }}>{path}</dd>
       </dl>
       {gaps.length > 0 && (
         <div className="stack tight">
@@ -161,6 +152,8 @@ export function ExpenseForm({ project, task, by }: { project: Project; task: Tas
   const [amount, setAmount] = useState('')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
+  // a second tap before the screen redraws must not record the money twice
+  const sending = useRef(false)
   // only on the customer's own to-dos; the adapter refuses anything else as well
   if (!task.backend || task.state === 'cancelled' || task.actor_role !== 'customer') return null
   if (!open) {
@@ -172,8 +165,11 @@ export function ExpenseForm({ project, task, by }: { project: Project; task: Tas
     )
   }
   async function save(): Promise<void> {
+    if (sending.current) return
+    sending.current = true
     setBusy(true)
     const result = await dispatch({ type: 'expense.add', project_id: project.id, task_id: task.id, amount, description: note || undefined, by }, t('backend.task.expense_saved'))
+    sending.current = false
     setBusy(false)
     if (result.ok) {
       setAmount('')

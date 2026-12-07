@@ -37,6 +37,7 @@ export function TaskSheet({ project, task, viewer, language, nav, onClose }: { p
   const [catalogue, setCatalogue] = useState<CatalogueStart | null>(null)
   const [delegating, setDelegating] = useState(false)
   const finished = useRef(false)
+  const sending = useRef(false)
   // the newest values, for the reminder that is saved when the sheet closes
   const latest = useRef({ choice, note, voice, heard, handedOver: false })
   latest.current = { choice, note, voice, heard, handedOver: !viewer.member && !!task.delegate }
@@ -88,11 +89,15 @@ export function TaskSheet({ project, task, viewer, language, nav, onClose }: { p
   const when = task.when.start && task.when.end ? slotLabel(task.when.start, task.when.end, now) : task.when.due ? due.text : t('customer.roadmap.not_scheduled')
 
   async function complete(): Promise<void> {
+    // a second tap before the screen redraws must not send the action twice
+    if (finished.current || sending.current) return
+    sending.current = true
     setBusy(true)
     const result = await dispatch(
       { type: 'todo.complete', project_id: project.id, task_id: task.id, choice: choice || undefined, note: note || undefined, voice: voice || undefined, by: viewer.id },
       t(needsApproval ? 'backend.todo.submitted' : 'customer.todo.done', { title })
     )
+    sending.current = false
     setBusy(false)
     if (result.ok) {
       finished.current = true

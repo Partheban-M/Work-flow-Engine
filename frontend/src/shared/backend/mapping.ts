@@ -18,10 +18,18 @@ export function actorRoleFor(roleId: string | null): ActorRole {
   return roleId === CUSTOMER_ROLE_ID ? 'customer' : 'coordinator'
 }
 
-/** "R_SUB_REGISTRAR" -> "Sub registrar". The service returns role ids only, no role names. */
+const SHORT_FORMS = new Set(['qa', 'qc', 'mep', 'eb', 'hr', 'it', 'kyc', 'ca'])
+
+/** "R_SUB_REGISTRAR" -> "Sub registrar", "R_QA_ENGINEER" -> "QA engineer". The service returns role ids only, no role names. */
 export function roleLabel(roleId: string | null): string {
   if (!roleId) return ''
-  const words = roleId.replace(/^R_/, '').toLowerCase().split('_').join(' ')
+  // short forms the workbook uses in role ids, written the way a person reads them
+  const words = roleId
+    .replace(/^R_/, '')
+    .toLowerCase()
+    .split('_')
+    .map((w) => (SHORT_FORMS.has(w) ? w.toUpperCase() : w === 'govt' ? 'government' : w))
+    .join(' ')
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
@@ -50,6 +58,12 @@ export function stateFor(status: BackendStatus | null, reason: string | null): T
 
 function kindFor(item: TodoItem, role: ActorRole): StepKind {
   return role === 'customer' && item.required_documents.length > 0 ? 'document' : 'work'
+}
+
+/** "BLOCKED:DOCUMENT_MISSING" -> "document missing". The service gives a code, not a sentence. */
+export function reasonText(reason: string | null): string {
+  const words = (reason ?? '').replace(/^[A-Z_]+:/, '').replace(/_/g, ' ').trim().toLowerCase()
+  return words || t('backend.issue.no_reason')
 }
 
 function titleOf(item: TodoItem): string {
@@ -192,7 +206,8 @@ export function buildProject(bundle: InstanceBundle, workflowName: string, custo
         is_overdue: item.is_overdue,
         estimated_cost: item.estimated_cost,
         actual_spent: item.actual_spent,
-        documents: item.required_documents.map((d) => d.document_name),
+        // the workbook writes some document names as field names ("property_type")
+        documents: item.required_documents.map((d) => d.document_name.replace(/_/g, ' ')),
         checklist: item.checklist_items.map((c) => c.item_text)
       }
     })
@@ -203,7 +218,7 @@ export function buildProject(bundle: InstanceBundle, workflowName: string, custo
         id: `iss_hold_${item.task_instance_id}`,
         type: 'blocked',
         task_id: item.task_instance_id,
-        message: t(item.status === 'BLOCKED' ? 'backend.issue.blocked' : 'backend.issue.remediating', { title: title.en, reason: item.status_reason ?? '' }),
+        message: t(item.status === 'BLOCKED' ? 'backend.issue.blocked' : 'backend.issue.remediating', { title: title.en, reason: reasonText(item.status_reason) }),
         next_step: t(item.allowed_actions.includes('RESOLVE_EXCEPTION') ? 'backend.issue.resolve_next' : 'backend.issue.wait_next'),
         resolved: false,
         at,

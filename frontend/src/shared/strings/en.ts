@@ -206,6 +206,7 @@ export const en = {
     },
     home: {
       hello: 'Hello {name}',
+      hello_plain: 'Hello',
       helping: 'You are helping {name}',
       handed_over: 'Asked family and friends',
       asked: 'You asked {name} ({relation})',
@@ -577,6 +578,8 @@ export const en = {
     },
     welcome_hint: 'Pick your name, or start as a new customer.',
     welcome_no_signin: 'There is no sign-in yet. This list shows every journey in the workflow service, and anyone using this app can open any of them. Open only your own.',
+    welcome_no_journey: 'Your journey cannot be shown right now. It appears here when the workflow service answers.',
+    no_journeys: 'The journeys could not be loaded from the workflow service. Nothing is lost. They appear here by themselves when the service answers.',
     welcome_other_device: 'Journey started on another device',
     welcome_other_device_hint: 'Name not known on this computer. Customer id {id}',
     journey_summary: '{tasks} tasks in {phases} phases, version {version}',
@@ -584,12 +587,10 @@ export const en = {
     connected: 'Workflow service',
     title: 'Workflow service',
     hint: 'Tasks, progress and money come from the workflow service. Names, family and preferences are kept only on this computer.',
-    address: 'Address',
     state_ok: 'Connected',
     state_down: 'Not reachable',
     auth: 'Sign-in',
     auth_none: 'Not implemented. Anyone can pick any name, and the service does not check roles.',
-    profile_file: 'Profile file on this computer',
     gap_title: 'Not connected yet',
     gap: {
       others: 'Only your own to-dos can be done in this app. Steps of other roles, and approvals, are recorded in the workflow service by INIHOME.',
@@ -597,10 +598,11 @@ export const en = {
       change: 'The workflow service has no change requests yet.'
     },
     issue: {
-      blocked: '"{title}" is blocked ({reason}).',
-      remediating: '"{title}" is being put right ({reason}).',
+      blocked: '"{title}" is on hold. Reason: {reason}.',
+      no_reason: 'not given',
+      remediating: '"{title}" is being put right. Reason: {reason}.',
       resolve_next: 'INIHOME marks it resolved in the workflow service when the cause is cleared.',
-      wait_next: 'The handler task has to be finished first.',
+      wait_next: 'Another step has to be finished first. You do not need to do anything now.',
       overdue: '"{title}" is past its due date.',
       overdue_next: 'Follow up with whoever is doing it.'
     },

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import type { Language, Medium, Preferences } from '@shared/types'
 import { MEDIA } from '@shared/types'
 import { lt, options, t } from '@shared/strings'
@@ -6,6 +6,7 @@ import { understand } from '@shared/voice'
 import { useStore } from '../store'
 import { Field, PickOne } from '@ui/kit'
 import { Icon } from '@ui/icons'
+import { OfflineBanner } from '@ui/Backend'
 import { PictureTiles } from '@ui/art'
 import { Missing, VoiceBar } from '@ui/voice'
 import { PrefsFields } from './PrefsFields'
@@ -28,6 +29,7 @@ export function Onboarding({ onDone, onBack }: { onDone: (customerId: string) =>
   const [prefs, setPrefs] = useState<Preferences>({ style: '', materials: [], priorities: [], contact_medium: 'whatsapp', language: 'en' })
   const [spoke, setSpoke] = useState<number[]>([])
   const [busy, setBusy] = useState(false)
+  const sending = useRef(false)
   if (!data) return null
 
   const last = step === STEPS.length - 1
@@ -89,17 +91,22 @@ export function Onboarding({ onDone, onBack }: { onDone: (customerId: string) =>
       setStep(step + 1)
       return
     }
+    // a second tap must not create a second journey
+    if (sending.current) return
+    sending.current = true
     setBusy(true)
     const result = await dispatch({
       type: 'customer.onboard',
       input: { name, phone, journey_id: journeyId, district, town, site_address: address, budget_amount: budgetNumber, preferences: prefs }
     })
+    sending.current = false
     setBusy(false)
     if (result.ok && result.created_id) onDone(result.created_id)
   }
 
   return (
     <div className="screen" style={{ height: '100%' }}>
+      <OfflineBanner />
       <form
         className="page"
         style={{ minHeight: '100%' }}
@@ -141,6 +148,12 @@ export function Onboarding({ onDone, onBack }: { onDone: (customerId: string) =>
 
           {step === 1 && (
             <div className="stack">
+              {choices.length === 0 && data.meta.backend && (
+                <div className="banner warn" role="status">
+                  <span style={{ flex: 'none' }}><Icon name="alert" /></span>
+                  <div>{t('backend.no_journeys')}</div>
+                </div>
+              )}
               <PictureTiles
                 options={choices.map((j) => j.id)}
                 value={journeyId}

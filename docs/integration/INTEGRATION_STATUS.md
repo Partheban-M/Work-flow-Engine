@@ -89,7 +89,12 @@ Each was seen in the running app first, then fixed and seen again.
 8. **"Not assigned yet".** A step of another role now says "Project manager does this step. No person is named for this step yet. You do not need to do anything here." The service names roles, not people, and the app does not invent a person.
 9. **Expense on another role's task.** The customer could record money on any task, and the service accepts that. The button is now shown only on the customer's own to-dos, and the adapter refuses anything else with "You can record money only on your own to-dos" before a request is sent. The backend is unchanged. Covered by a unit test and a live test.
 10. **Welcome screen.** With no sign-in the list holds every journey in the service. The screen now says so in a notice: "There is no sign-in yet. This list shows every journey in the workflow service, and anyone using this app can open any of them. Open only your own." A journey started on another device is labelled "Journey started on another device" with its customer id, where the bare id stood as a name before.
-11. (Earlier on this branch) Pressing a to-do again after it was submitted sent `COMPLETE`, which is the approval. The adapter now refuses it with `awaiting_approval`; covered by a live test.
+11. **Starting while the service is down.** Welcome showed an empty list and the journey choice in onboarding was empty, both without a reason. Both screens now show the "cannot be reached" banner; onboarding says the journeys appear by themselves when the service answers (seen to happen), and a name kept on this computer is shown as not available instead of leading nowhere.
+12. **Double tap.** Three quick taps on Save recorded an expense three times (seen: 3 x 777). A second tap on a to-do sent the action twice; the service refused the second one, but the customer saw an error next to the success message. Expense, to-do and "Start my journey" now ignore taps while a request is under way (seen: one expense, one message).
+13. **Raw block code.** A blocked to-do said `is blocked (BLOCKED:DOCUMENT_MISSING)`. It now says `is on hold. Reason: document missing.`
+14. **Service address and file path on the Me tab.** Removed from the customer screen. The connection state, the "no sign-in" statement and the list of what is not connected stay.
+15. **Small wording.** Role ids with short forms read "QA engineer" and "Government authority"; document names the workbook writes as field names (`property_type`) are shown with spaces; a journey from another device is greeted with "Hello" instead of its customer id.
+16. (Earlier on this branch) Pressing a to-do again after it was submitted sent `COMPLETE`, which is the approval. The adapter now refuses it with `awaiting_approval`; covered by a live test.
 
 ## Limitations
 
@@ -110,7 +115,8 @@ Each was seen in the running app first, then fixed and seen again.
 - **Very narrow roadmap.** Below about 450 px a label at a U-turn is 80 px wide, so a long word can break inside the word ("Requiremen-t gathering"). Labels no longer overlap.
 - **Long journey names are still long.** They come from the workbook. The app sets them smaller; a short display name would need a field in the workbook or the service.
 - **Roles, not people.** Other roles' steps show the role only, with no person, date or place, because the service has none.
-- **Me tab shows the service address and the profile file path.** Kept on purpose while there is no sign-in and the app is under test.
+- **Workbook wording.** Journey, task and document names are shown as the workbook has them ("Total Acquisition Cost & 11% TN Registration Budgeting", document "buyer profile flags"). Friendlier names need a change in the workbook.
+- **Expenses are not protected against a lost answer.** If the service saves an expense but the answer is lost, the app reports a failure and a retry records it again. The expense endpoint has no idempotency key; the app never retries by itself.
 
 ## Test results (7 Dec 2026, this branch, after the Partner removal)
 
@@ -140,6 +146,9 @@ Checked in the running Customer app (production build, `INIHOME_BACKEND_URL` set
 - **Expenses:** recorded on the customer's own to-do and shown on the dashboard; a task of another role offers no expense button.
 - **History:** the other role's finished step showed "Ready", "In progress", "Done" with the note that was sent.
 - **Restart:** after closing and reopening the app the same person, progress and money came back.
+- **Buy a Home:** a PURCHASE journey was created with a budget of ₹ 45,00,000 (33 applicable tasks); budget and balance were shown from the service.
+- **Blocked to-do:** an issue recorded in the service showed under "Needs attention" with a plain reason and no action button; after it was resolved in the service the to-do returned to "Ready".
+- **Start with the service down:** banner on Welcome and in onboarding; both filled in by themselves when the service started.
 - **Offline and recovery:** with the service stopped the banner appeared, the last state stayed, and an expense was refused with "Nothing was changed. Check that it is running, then try again." After the service restarted the banner cleared and the same expense was saved.
 
 Not checked in this pass: voice input (no speech model on this machine), the packaged Linux AppImage, and demo mode in the running app (its engine tests pass).
