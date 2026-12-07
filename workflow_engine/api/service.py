@@ -27,13 +27,19 @@ from workflow_engine.core import (
     initialize_workflow,
     project_todo_list,
 )
-from workflow_engine.db import WorkflowRepository
+from workflow_engine.db import ExternalActionRecord, WorkflowRepository
 
 DefinitionKey = tuple[str, str]
 
 
 class DefinitionNotFoundError(LookupError):
     code = "DEFINITION_NOT_FOUND"
+
+
+class DefinitionReloadError(RuntimeError):
+    """A reload would drop a workflow version that stored instances still run on."""
+
+    code = "DEFINITION_RELOAD_REJECTED"
 
 
 def _version_key(d: WorkflowDefinition) -> tuple[date, tuple[int | str, ...]]:
@@ -72,6 +78,26 @@ class WorkflowService:
         if not candidates:
             raise DefinitionNotFoundError(workflow_id)
         return max(candidates, key=_version_key)
+
+    def reload_definitions(
+        self, definitions: Mapping[DefinitionKey, WorkflowDefinition]
+    ) -> dict[DefinitionKey, WorkflowDefinition]:
+        """Replace the loaded definitions (for example after the workbook changed).
+
+        The new set must still contain every ``(workflow_id, workflow_version)`` that a
+        stored instance runs on; otherwise nothing changes and
+        :class:`DefinitionReloadError` is raised. The swap is a single assignment, so a
+        request sees either the old set or the new one, never a mix.
+        """
+        new = dict(definitions)
+        missing = sorted(self.repo.definition_keys_in_use() - new.keys())
+        if missing:
+            raise DefinitionReloadError(
+                "Stored instances still use workflow versions missing from the new "
+                f"definitions: {', '.join(f'{w}@{v}' for w, v in missing)}"
+            )
+        self.definitions = new
+        return new
 
     def _definition_for(self, inst: WorkflowInstanceState) -> WorkflowDefinition:
         return self.definition(inst.workflow_id, inst.workflow_version)
@@ -200,3 +226,19 @@ class WorkflowService:
         )
         self.repo.add_expense(entry)
         return entry
+
+    # -------------------------------------------------------- external actions
+    def external_actions(
+        self, instance_id: str, status: str | None = None
+    ) -> list[ExternalActionRecord]:
+        return self.repo.external_actions(instance_id, status)
+
+    def complete_external_action(
+        self, instance_id: str, external_action_id: int, *, user_id: str | None = None
+    ) -> ExternalActionRecord:
+        return self.repo.complete_external_action(
+            instance_id,
+            external_action_id,
+            completed_at=self.clock.now(),
+            completed_by_user_id=user_id,
+        )

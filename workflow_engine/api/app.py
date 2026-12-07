@@ -9,17 +9,20 @@ Run::
 from __future__ import annotations
 
 import os
+from collections.abc import Callable, Mapping
+from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from workflow_engine.core import (
     ActionRequest,
     DashboardMetrics,
     ExpenseEntry,
+    ExternalAction,
     HardStopViolationError,
     InvalidTransitionError,
     Money,
@@ -28,17 +31,27 @@ from workflow_engine.core import (
     TodoList,
     TransitionResult,
     VariableValidationError,
+    WorkflowDefinition,
     WorkflowEngineError,
     WorkflowInstanceState,
 )
 from workflow_engine.db import (
     ConcurrencyError,
+    ExternalActionNotFoundError,
     InstanceNotFoundError,
+    PersistenceError,
     WorkflowRepository,
     make_engine,
 )
 
-from .service import DefinitionNotFoundError, WorkflowService
+from .service import (
+    DefinitionKey,
+    DefinitionNotFoundError,
+    DefinitionReloadError,
+    WorkflowService,
+)
+
+DefinitionsLoader = Callable[[], Mapping[DefinitionKey, WorkflowDefinition]]
 
 
 class CreateInstanceBody(BaseModel):
@@ -72,23 +85,72 @@ class WorkflowSummary(BaseModel):
     variants: list[str]
 
 
+class ExternalActionOut(BaseModel):
+    """A queued :class:`ExternalAction` (unchanged core contract) and its outbox state."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    external_action_id: int
+    instance_id: str
+    status: Literal["PENDING", "DONE"]
+    created_at: datetime
+    completed_at: datetime | None = None
+    completed_by_user_id: str | None = None
+    action: ExternalAction
+
+
+class CompleteExternalActionBody(BaseModel):
+    completed_by_user_id: str | None = None
+
+
 class WaiverApprovalsNotAcceptedError(PermissionError):
     code = "WAIVER_APPROVALS_NOT_ACCEPTED"
 
 
 def _status_for(exc: Exception) -> int:
+    if isinstance(exc, PersistenceError):
+        return 500
     if isinstance(exc, WaiverApprovalsNotAcceptedError):
         return 403
-    if isinstance(exc, (InstanceNotFoundError, DefinitionNotFoundError, TaskNotFoundError)):
+    if isinstance(
+        exc,
+        (
+            InstanceNotFoundError,
+            DefinitionNotFoundError,
+            TaskNotFoundError,
+            ExternalActionNotFoundError,
+        ),
+    ):
         return 404
-    if isinstance(exc, (ConcurrencyError, InvalidTransitionError, HardStopViolationError)):
+    if isinstance(
+        exc,
+        (ConcurrencyError, InvalidTransitionError, HardStopViolationError, DefinitionReloadError),
+    ):
         return 409
     if isinstance(exc, VariableValidationError):
         return 422
     return 400
 
 
-def create_app(service: WorkflowService) -> FastAPI:
+def _summaries(definitions: Mapping[DefinitionKey, WorkflowDefinition]) -> list[WorkflowSummary]:
+    return [
+        WorkflowSummary(
+            workflow_id=d.workflow.workflow_id,
+            workflow_version=d.workflow.workflow_version,
+            workflow_name=d.workflow.workflow_name,
+            is_active=d.workflow.is_active,
+            task_count=len(d.tasks),
+            phase_count=len(d.phases),
+            variants=[v.variant_code for v in d.variants],
+        )
+        for d in definitions.values()
+    ]
+
+
+def create_app(
+    service: WorkflowService, *, definitions_loader: DefinitionsLoader | None = None
+) -> FastAPI:
+    """``definitions_loader`` (optional) enables ``POST /admin/reload-definitions``."""
     app = FastAPI(title="INIHOME Workflow Engine", version="0.1.0")
     app.state.service = service
 
@@ -100,7 +162,11 @@ def create_app(service: WorkflowService) -> FastAPI:
     @app.exception_handler(DefinitionNotFoundError)
     @app.exception_handler(ConcurrencyError)
     @app.exception_handler(WaiverApprovalsNotAcceptedError)
+    @app.exception_handler(ExternalActionNotFoundError)
+    @app.exception_handler(DefinitionReloadError)
+    @app.exception_handler(PersistenceError)
     async def _service_error(_: Request, exc: Exception) -> JSONResponse:
+        # PersistenceError carries a generic message; the cause is logged, not returned
         code = getattr(exc, "code", type(exc).__name__)
         return JSONResponse(
             {"code": code, "message": str(exc), "details": {}}, status_code=_status_for(exc)
@@ -112,18 +178,14 @@ def create_app(service: WorkflowService) -> FastAPI:
 
     @app.get("/workflows", response_model=list[WorkflowSummary])
     def list_workflows() -> list[WorkflowSummary]:
-        return [
-            WorkflowSummary(
-                workflow_id=d.workflow.workflow_id,
-                workflow_version=d.workflow.workflow_version,
-                workflow_name=d.workflow.workflow_name,
-                is_active=d.workflow.is_active,
-                task_count=len(d.tasks),
-                phase_count=len(d.phases),
-                variants=[v.variant_code for v in d.variants],
-            )
-            for d in service.definitions.values()
-        ]
+        return _summaries(service.definitions)
+
+    if definitions_loader is not None:
+
+        @app.post("/admin/reload-definitions", response_model=list[WorkflowSummary])
+        def reload_definitions() -> list[WorkflowSummary]:
+            # load first: a workbook that fails validation leaves the current set in place
+            return _summaries(service.reload_definitions(definitions_loader()))
 
     @app.post("/instances", response_model=TransitionResult, status_code=201)
     def create_instance(body: CreateInstanceBody) -> TransitionResult:
@@ -173,6 +235,31 @@ def create_app(service: WorkflowService) -> FastAPI:
     def add_expense(instance_id: str, body: ExpenseBody) -> ExpenseEntry:
         return service.add_expense(instance_id, **body.model_dump())
 
+    @app.get("/instances/{instance_id}/external-actions", response_model=list[ExternalActionOut])
+    def external_actions(
+        instance_id: str, status: Literal["PENDING", "DONE"] | None = None
+    ) -> list[ExternalActionOut]:
+        return [
+            ExternalActionOut.model_validate(r)
+            for r in service.external_actions(instance_id, status)
+        ]
+
+    @app.post(
+        "/instances/{instance_id}/external-actions/{external_action_id}/complete",
+        response_model=ExternalActionOut,
+    )
+    def complete_external_action(
+        instance_id: str,
+        external_action_id: int,
+        body: CompleteExternalActionBody | None = None,
+    ) -> ExternalActionOut:
+        record = service.complete_external_action(
+            instance_id,
+            external_action_id,
+            user_id=body.completed_by_user_id if body else None,
+        )
+        return ExternalActionOut.model_validate(record)
+
     return app
 
 
@@ -182,7 +269,9 @@ def create_app_from_env() -> FastAPI:
 
     workbook = os.environ["INIHOME_WORKBOOK"]
     db_url = os.environ.get("INIHOME_DB_URL", "sqlite:///inihome_workflow.db")
-    service = WorkflowService(
-        load_workbook_definitions(workbook), WorkflowRepository(make_engine(db_url))
-    )
-    return create_app(service)
+
+    def loader() -> Mapping[DefinitionKey, WorkflowDefinition]:
+        return load_workbook_definitions(workbook)
+
+    service = WorkflowService(loader(), WorkflowRepository(make_engine(db_url)))
+    return create_app(service, definitions_loader=loader)

@@ -115,3 +115,30 @@ class ExpenseRow(Base):
     category: Mapped[str | None] = mapped_column(String(64))
     description: Mapped[str | None] = mapped_column(Text)
     recorded_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class ExternalActionRow(Base):
+    """Outbox for :class:`ExternalAction` (``TransitionResult.external_actions``): outcomes
+    the core asks the API layer to carry out (escalations, payment milestones, follow-up
+    instances). Written in the same transaction as the state change that produced them."""
+
+    __tablename__ = "external_actions"
+    __table_args__ = (Index("ix_external_actions_instance_status", "instance_id", "status"),)
+
+    external_action_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    instance_id: Mapped[str] = mapped_column(
+        ForeignKey("workflow_instances.instance_id", ondelete="CASCADE")
+    )
+    action_code: Mapped[str] = mapped_column(String(64))
+    task_id: Mapped[str | None] = mapped_column(String(64))
+    instance_key: Mapped[str | None] = mapped_column(String(64))
+    target_task_id: Mapped[str | None] = mapped_column(String(64))
+    rule_id: Mapped[str | None] = mapped_column(String(128))
+    role_id: Mapped[str | None] = mapped_column(String(64))
+    value: Mapped[str | None] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text)
+    #: PENDING until the caller reports it carried the action out, then DONE
+    status: Mapped[str] = mapped_column(String(16), default="PENDING")
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    completed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    completed_by_user_id: Mapped[str | None] = mapped_column(String(128))
