@@ -1,0 +1,20 @@
+appId: in.inihome.workflow.customer
+productName: INIHOME Customer
+artifactName: INIHOME-Customer.${ext}
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/**
+  - package.json
+extraMetadata:
+  name: inihome-customer
+  desktopName: inihome-customer.desktop
+linux:
+  target: AppImage
+  icon: build/icon-customer.png
+  synopsis: INIHOME Customer demo app
+  category: Office
+  executableName: inihome-customer
+npmRebuild: false
+publish: null

@@ -1,0 +1,82 @@
+diff --git a/workflow_engine/core/state_machine.py b/workflow_engine/core/state_machine.py
+index 420eff0..5acd1a6 100644
+--- a/workflow_engine/core/state_machine.py
++++ b/workflow_engine/core/state_machine.py
+@@ -1442,12 +1442,8 @@ def _do_complete(s: _Session, state: TaskInstanceState, request: ActionRequest)
+     _run_outcome_rules(s, state, request, result)
+ 
+ 
+-def _do_skip(s: _Session, state: TaskInstanceState, request: ActionRequest) -> None:
+-    _require_status(
+-        state, request, (TaskStatus.NOT_STARTED, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED)
+-    )
+-    _require_unlocked(s, state, request)
+-    spec = s.spec(state.task_id)
++def _require_not_absolute_gate(s: _Session, state: TaskInstanceState, verb: str) -> None:
++    """An ABSOLUTE hard-stop gate can be neither skipped nor waived."""
+     absolute = [
+         str(h.hard_stop_id)
+         for h in s.d.hard_stops_for(state.task_id)
+@@ -1455,10 +1451,19 @@ def _do_skip(s: _Session, state: TaskInstanceState, request: ActionRequest) -> N
+     ]
+     if absolute:
+         raise HardStopViolationError(
+-            f"Task {state.task_id} is an ABSOLUTE hard-stop gate and cannot be skipped",
++            f"Task {state.task_id} is an ABSOLUTE hard-stop gate and cannot be {verb}",
+             task_id=state.task_id,
+             hard_stop_ids=absolute,
+         )
++
++
++def _do_skip(s: _Session, state: TaskInstanceState, request: ActionRequest) -> None:
++    _require_status(
++        state, request, (TaskStatus.NOT_STARTED, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED)
++    )
++    _require_unlocked(s, state, request)
++    _require_not_absolute_gate(s, state, "skipped")
++    spec = s.spec(state.task_id)
+     policy = _effective_skip_policy(s.d, spec, s.variant)
+     common = {
+         "task_id": state.task_id,
+@@ -1495,10 +1500,14 @@ def _do_waive(s: _Session, state: TaskInstanceState, request: ActionRequest) ->
+     _require_status(
+         state, request, (TaskStatus.NOT_STARTED, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED)
+     )
++    _require_not_absolute_gate(s, state, "waived")
+     spec = s.spec(state.task_id)
+     policy_ok = _effective_skip_policy(s.d, spec, s.variant) is SkipPolicy.WITH_WAIVER and bool(
+         request.waiver_approvals
+     )
++    if not policy_ok:
++        # skip_policy WITH_WAIVER may be pre-approved while locked; a hard-stop gate may not
++        _require_unlocked(s, state, request)
+     hs_ok = any(
+         hs.waiver_allowed and _waiver_granted(s, hs, request.waiver_approvals)
+         for hs in s.d.hard_stops_for(state.task_id)
+@@ -1695,11 +1704,15 @@ def allowed_actions(
+         return ()
+     spec = definition.get_task(task_state.task_id)
+     policy = _effective_skip_policy(definition, spec, instance_state.variant_code)
+-    can_skip = policy is not SkipPolicy.NOT_ALLOWED and not any(
++    absolute = any(
+         h.hard_stop_level is HardStopLevel.ABSOLUTE for h in definition.hard_stops_for(spec.task_id)
+     )
+-    can_waive = policy is SkipPolicy.WITH_WAIVER or any(
+-        h.waiver_allowed for h in definition.hard_stops_for(spec.task_id)
++    can_skip = policy is not SkipPolicy.NOT_ALLOWED and not absolute
++    locked = task_state.status is TaskStatus.NOT_STARTED and task_state.status_reason != READY
++    # skip_policy WITH_WAIVER may be pre-approved while locked; a hard-stop gate may not
++    can_waive = not absolute and (
++        policy is SkipPolicy.WITH_WAIVER
++        or (not locked and any(h.waiver_allowed for h in definition.hard_stops_for(spec.task_id)))
+     )
+     has_exceptions = bool(definition.exceptions_for(spec.task_id))
+     out: list[TaskAction] = []
+@@ -1720,7 +1733,6 @@ def allowed_actions(
+                 out.append(TaskAction.FAIL)
+         case TaskStatus.REMEDIATING | TaskStatus.BLOCKED:
+             out.append(TaskAction.RESOLVE_EXCEPTION)
+-    locked = task_state.status is TaskStatus.NOT_STARTED and task_state.status_reason != READY
+     if task_state.status in (TaskStatus.NOT_STARTED, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED):
+         if can_skip and not locked:
+             out.append(TaskAction.SKIP)

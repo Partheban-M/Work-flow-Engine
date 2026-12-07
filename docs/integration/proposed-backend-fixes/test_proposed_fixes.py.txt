@@ -1,0 +1,91 @@
+"""Proposed regression tests: WAIVE on a locked gate, ABSOLUTE gates, mixed version sort."""
+from __future__ import annotations
+
+import pytest
+from workflow_engine.api.service import WorkflowService
+from workflow_engine.core.clock import FixedClock
+from workflow_engine.core.contracts import HardStopLevel, HardStopSpec, TaskStatus
+from workflow_engine.core.errors import HardStopViolationError, InvalidTransitionError
+from workflow_engine.core.state_machine import (
+    ActionRequest,
+    TaskAction,
+    allowed_actions,
+    apply_action,
+    initialize_workflow,
+)
+from workflow_engine.db import WorkflowRepository, make_engine
+from datetime import UTC, datetime
+
+T0 = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
+
+
+def _start(definition):
+    return initialize_workflow(
+        definition, instance_id="I1", customer_id="C", context={}, clock=FixedClock(T0)
+    )
+
+
+@pytest.mark.parametrize(
+    ("wf", "version", "task_id", "role"),
+    [("WF_TN_NEWRES", "1.1.0", "C03.09", "R_CUSTOMER"), ("WF_TN_PURCHASE", "1.0.0", "P03.04", "R_LEGAL")],
+)
+def test_waive_is_refused_while_the_gate_is_locked(v3_definitions, wf, version, task_id, role):
+    d = v3_definitions[(wf, version)]
+    r = _start(d)
+    state = next(t for t in r.task_states if t.task_id == task_id)
+    assert state.status is TaskStatus.NOT_STARTED and state.status_reason != "READY"
+    assert TaskAction.WAIVE not in allowed_actions(d, r.instance_state, state)
+    with pytest.raises(InvalidTransitionError, match="is locked by"):
+        apply_action(
+            d, r.instance_state, r.task_states,
+            ActionRequest(action="WAIVE", task_id=task_id, waiver_approvals=(role,)),
+            FixedClock(T0),
+        )
+
+
+def test_waive_is_refused_on_an_absolute_gate_even_if_marked_waivable(v3_definitions):
+    base = v3_definitions[("WF_TN_NEWRES", "1.1.0")]
+    r0 = _start(base)
+    gate_task = sorted(t.task_id for t in r0.task_states if t.status_reason == "READY")[0]
+    # an ABSOLUTE stop wrongly marked waivable, on a task that is READY at the start
+    bad = HardStopSpec(
+        workflow_id=base.workflow.workflow_id,
+        workflow_version=base.workflow.workflow_version,
+        hard_stop_id="HS-TEST-ABSOLUTE",
+        task_id=gate_task,
+        hard_stop_level=HardStopLevel.ABSOLUTE,
+        waiver_allowed=True,
+    )
+    d = base.model_copy(update={"hard_stops": (*base.hard_stops, bad)})
+    r = _start(d)
+    state = next(t for t in r.task_states if t.task_id == gate_task)
+    assert TaskAction.WAIVE not in allowed_actions(d, r.instance_state, state)
+    with pytest.raises(HardStopViolationError, match="ABSOLUTE"):
+        apply_action(
+            d, r.instance_state, r.task_states,
+            ActionRequest(action="WAIVE", task_id=gate_task, waiver_approvals=("ANY",)),
+            FixedClock(T0),
+        )
+
+
+@pytest.mark.parametrize(
+    ("versions", "latest"),
+    [
+        (("1.2.0", "1.2.beta"), "1.2.0"),
+        (("1.9.0", "1.10.0"), "1.10.0"),
+        (("1.2.0", "1.2.0-rc1"), "1.2.0"),
+        (("1.2.0-rc1", "1.2.0-rc2", "1.2.0-beta"), "1.2.0-rc2"),
+        (("2.0", "2.0.1", "1.99"), "2.0.1"),
+        (("draft", "1.0.0"), "1.0.0"),
+    ],
+)
+def test_latest_version_with_mixed_parts(v3_definitions, versions, latest):
+    base = v3_definitions[("WF_TN_NEWRES", "1.1.0")]
+    defs = {
+        ("WF_TN_NEWRES", v): base.model_copy(
+            update={"workflow": base.workflow.model_copy(update={"workflow_version": v})}
+        )
+        for v in versions
+    }
+    service = WorkflowService(defs, WorkflowRepository(make_engine()))
+    assert service.definition("WF_TN_NEWRES").workflow.workflow_version == latest
