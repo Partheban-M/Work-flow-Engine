@@ -326,20 +326,62 @@ def _unit_prefix(repeat_scope: str) -> str:
     return "floor" if scope == "PER_FLOOR" else scope.removeprefix("PER_").lower() or "unit"
 
 
+#: Upper bound on the units of one repeated task (floors, pours, ...). The workbook sets no
+#: limit of its own (``repeat_rules.max_repeats`` is empty); without one a single request
+#: could ask for an unbounded number of task instances.
+#: This number is a technical safety limit, not a confirmed business rule.
+MAX_REPEAT_UNITS: Final = 100
+_FLOOR_SCOPE: Final = "PER_FLOOR"
+_FLOOR_COUNT_VARIABLE: Final = "num_floors"
+
+
+def _repeat_variable(definition: WorkflowDefinition, task: TaskSpec) -> str | None:
+    """The context variable that counts the units of ``task`` (``None``: there is none).
+
+    ``num_floors`` counts floors and nothing else: it is the default source only for
+    PER_FLOOR. Any other scope (PER_POUR, PER_TICKET, PER_OWNER, ...) is counted by the
+    variable its own repeat rule names; without one the task has a single unit.
+    """
+    rule = next((r for r in definition.repeat_rules if r.task_id == task.task_id), None)
+    scope = rule.repeat_scope if rule else task.repeat_scope
+    if not scope:
+        return None
+    variable = (rule.repeat_variable if rule else None) or None
+    if variable is None and scope.strip().upper() == _FLOOR_SCOPE:
+        variable = _FLOOR_COUNT_VARIABLE
+    return variable
+
+
 def _repeat_keys(
-    definition: WorkflowDefinition, task: TaskSpec, context: Mapping[str, Any]
+    definition: WorkflowDefinition,
+    task: TaskSpec,
+    context: Mapping[str, Any],
+    *,
+    strict: bool = True,
 ) -> list[str | None]:
+    """Instance keys of ``task``: ``[None]`` when it is not repeated, else one per unit.
+
+    ``strict`` (the default) rejects a repeat count below 1 or above
+    :data:`MAX_REPEAT_UNITS`; ``strict=False`` reads the count of an already stored case
+    as it is.
+    """
     rule = next((r for r in definition.repeat_rules if r.task_id == task.task_id), None)
     scope = rule.repeat_scope if rule else task.repeat_scope
     if not scope:
         return [None]
-    variable = rule.repeat_variable if rule else None
-    if not variable:
-        if scope.strip().upper() != "PER_FLOOR":
-            return [f"{_unit_prefix(scope)}_1"]  # per-event scopes: one initial instance
-        variable = "num_floors"
+    variable = _repeat_variable(definition, task)
+    if variable is None:
+        return [f"{_unit_prefix(scope)}_1"]
     raw = get_variable(context, variable)
     count = 1 if raw is None or raw is MISSING else coerce_value(raw, "INTEGER", variable=variable)
+    if strict and not 1 <= count <= MAX_REPEAT_UNITS:
+        raise VariableValidationError(
+            f"{variable} must be between 1 and {MAX_REPEAT_UNITS} (got {count})",
+            variable=variable,
+            expected=f"INTEGER 1..{MAX_REPEAT_UNITS}",
+            actual=count,
+            code="REPEAT_COUNT_OUT_OF_RANGE",
+        )
     if rule and rule.max_repeats is not None:
         count = min(count, rule.max_repeats)
     prefix = _unit_prefix(scope)
@@ -603,15 +645,49 @@ class _Session:
 # ======================================================================================
 
 
-def _predecessor_ok(s: _Session, dep: TaskDependencySpec, instance_key: str | None) -> bool:
+#: NOT_APPLICABLE reasons of a task that was never due (as opposed to SKIPPED, which
+#: required the task to be unlocked first, or a DORMANT remediation handler).
+_NEVER_DUE_REASONS: Final = frozenset({"APPLICABILITY_RULE", "EXCLUDED_BY_VARIANT"})
+
+
+def _dependency_blockers(
+    s: _Session,
+    dep: TaskDependencySpec,
+    instance_key: str | None,
+    seen: frozenset[TaskKey],
+) -> list[str]:
+    """Task IDs that keep dependency ``dep`` unsatisfied (empty when it is satisfied).
+
+    A predecessor that is NOT_APPLICABLE because of an applicability rule or the variant
+    satisfies the dependency only once its own prerequisites are met: a step that does
+    not apply must not unlock its successors ahead of the steps it would itself have
+    waited for (C05.04 "fee payment" behind a not-applicable C05.03 still waits for
+    C05.02). The blockers reported are then the real ones behind it.
+    """
     preds = s.instances_of(dep.depends_on_task_id)
     if instance_key is not None and s.is_repeated(dep.depends_on_task_id):
         same_unit = [p for p in preds if p.instance_key == instance_key]
         preds = same_unit or preds
-    return all(s.satisfies(p, dep.dependency_type) for p in preds)
+    blocking: list[str] = []
+    for pred in preds:
+        if not s.satisfies(pred, dep.dependency_type):
+            blocking.append(dep.depends_on_task_id)
+            continue
+        key = (pred.task_id, pred.instance_key)
+        if (
+            pred.status is TaskStatus.NOT_APPLICABLE
+            and pred.status_reason in _NEVER_DUE_REASONS
+            and not _is_exception_edge(dep.dependency_type)
+            and key not in seen
+        ):
+            blocking.extend(_blockers(s, pred, seen | {key}))
+    return list(dict.fromkeys(blocking))
 
 
-def _blockers(s: _Session, state: TaskInstanceState) -> list[str]:
+def _blockers(
+    s: _Session, state: TaskInstanceState, seen: frozenset[TaskKey] = frozenset()
+) -> list[str]:
+    seen = seen | {(state.task_id, state.instance_key)}
     groups: dict[str, list[TaskDependencySpec]] = {}
     for dep in s.d.dependencies_of(state.task_id):
         groups.setdefault(dep.dependency_group or f"__{dep.depends_on_task_id}", []).append(dep)
@@ -626,15 +702,16 @@ def _blockers(s: _Session, state: TaskInstanceState) -> list[str]:
         ]
         if not active:
             continue
-        results = [(r, _predecessor_ok(s, r, state.instance_key)) for r in active]
+        results = [_dependency_blockers(s, r, state.instance_key, seen) for r in active]
         logic = rows[0].group_logic
         ok = (
-            all(ok for _, ok in results)
+            all(not found for found in results)
             if logic is GroupLogic.ALL
-            else any(ok for _, ok in results)
+            else any(not found for found in results)
         )
         if not ok:
-            blocking.extend(r.depends_on_task_id for r, r_ok in results if not r_ok)
+            for found in results:
+                blocking.extend(found)
 
     prev = _previous_unit(state.instance_key) if state.instance_key is not None else None
     if prev is not None:  # chain units: floor_k waits for floor_{k-1}
@@ -764,6 +841,30 @@ def _store_variant_variable(
         return ctx
 
 
+def _check_variant_matches_variable(
+    definition: WorkflowDefinition, ctx: Mapping[str, Any], variant: str | None
+) -> None:
+    """Refuse a case whose ``variant_variable`` names one variant while ``variant_code``
+    names another (``project.approval_route = ROUTE_A`` with ``variant_code = ROUTE_C``):
+    the tasks would be judged by two different routes."""
+    selector = definition.workflow.variant_variable
+    known = {v.variant_code for v in definition.variants}
+    if not selector or variant is None or variant not in known:
+        return
+    current = get_variable(ctx, selector)
+    if current is MISSING or current is None:
+        return
+    if str(current).strip() in known and str(current).strip() != variant:
+        raise VariableValidationError(
+            f"{selector} is {str(current).strip()!r} but variant_code is {variant!r}: "
+            "they must name the same variant",
+            variable=selector,
+            actual=str(current).strip(),
+            expected=variant,
+            code="VARIANT_MISMATCH",
+        )
+
+
 def initialize_workflow(
     definition: WorkflowDefinition,
     *,
@@ -787,8 +888,17 @@ def initialize_workflow(
     validate_definition(definition)
     now = ensure_utc(clock.now())
     ctx = validate_and_coerce_context(definition, context)
+    known_variants = {v.variant_code for v in definition.variants}
+    if variant_code is not None and known_variants and variant_code not in known_variants:
+        raise VariableValidationError(
+            f"Unknown variant_code {variant_code!r}",
+            variable="variant_code",
+            actual=variant_code,
+            allowed_values=sorted(known_variants),
+        )
     variant = variant_code or determine_variant(definition, ctx)
     wf = definition.workflow
+    _check_variant_matches_variable(definition, ctx, variant)
     ctx = _store_variant_variable(definition, ctx, variant)
     instance = WorkflowInstanceState(
         instance_id=instance_id,
@@ -1490,6 +1600,21 @@ def _do_skip(s: _Session, state: TaskInstanceState, request: ActionRequest) -> N
         "current_status": state.status.value,
         "action": request.action.value,
     }
+    # a WAIVER_ONLY gate is passed only with its recorded waiver, whatever the skip policy
+    unwaived = [
+        str(h.hard_stop_id)
+        for h in s.d.hard_stops_for(state.task_id)
+        if h.hard_stop_level is HardStopLevel.WAIVER_ONLY
+        and not _waiver_granted(s, h, request.waiver_approvals)
+    ]
+    if unwaived and policy is not SkipPolicy.NOT_ALLOWED:
+        raise SkipNotAllowedError(
+            f"Task {state.task_id} is a WAIVER_ONLY hard-stop gate and can only be skipped "
+            "with a recorded waiver approval",
+            reason="WAIVER_REQUIRED",
+            details={"hard_stop_ids": unwaived},
+            **common,
+        )
     match policy:
         case SkipPolicy.NOT_ALLOWED:
             raise SkipNotAllowedError(
@@ -1592,7 +1717,9 @@ def _do_resolve(s: _Session, state: TaskInstanceState, request: ActionRequest) -
     note = request.note or "EXCEPTION_RESOLVED"
     te = _open_exception(s, state)
     handler_id = _pending_handler_id(s, state)
-    if handler_id:
+    # a task named as its own handler has no separate handler task to wait for: waiting
+    # for itself could never end (41 task_exceptions rows of WF_TN_NEWRES are written so)
+    if handler_id and handler_id != state.task_id:
         pending = [h for h in s.instances_of(handler_id) if not s.satisfies(h)]
         if pending:
             raise _invalid(
@@ -1670,7 +1797,16 @@ def apply_action(
         )
         # repeated task instances (floor_1 .. floor_n) are created once, at initialisation
         for task in definition.ordered_tasks():
-            if _repeat_keys(definition, task, merged) != _repeat_keys(definition, task, s.context):
+            # The 1..MAX_REPEAT_UNITS range is checked only for a count this request
+            # supplies or changes. A count stored before the limit existed is read as it
+            # is, so it does not make every unrelated update of that case fail.
+            variable = _repeat_variable(definition, task)
+            supplied = variable is not None and get_variable(merged, variable) != get_variable(
+                s.context, variable
+            )
+            if _repeat_keys(definition, task, merged, strict=supplied) != _repeat_keys(
+                definition, task, s.context, strict=False
+            ):
                 raise VariableValidationError(
                     f"The number of repeated units of task {task.task_id} cannot change "
                     "after the case is created",

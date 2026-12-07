@@ -19,9 +19,10 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 
-from sqlalchemy import Engine, create_engine, func, select, update
+from pydantic import ValidationError
+from sqlalchemy import Engine, create_engine, event, func, inspect, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -106,17 +107,59 @@ def _classify(exc: SQLAlchemyError) -> Exception:
     return PersistenceError("A database error occurred")
 
 
-def _db_errors[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+# Spelled with ParamSpec / TypeVar (not ``def f[**P, R]``) so the module also imports on
+# Python 3.11; the behaviour is the same.
+def _db_errors(fn: Callable[_P, _R]) -> Callable[_P, _R]:
     """Translate SQLAlchemy errors raised inside a repository method."""
 
     @functools.wraps(fn)
-    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
         try:
             return fn(*args, **kwargs)
         except SQLAlchemyError as exc:
             raise _classify(exc) from exc
 
     return wrapper
+
+
+class InstanceAlreadyExistsError(ConcurrencyError):
+    """A create was sent for an ``instance_id`` that is already stored."""
+
+    code = "INSTANCE_ALREADY_EXISTS"
+
+
+class StoredDataError(RuntimeError):
+    """A stored row no longer fits its contract (for example a legacy money value that
+    lost precision). The message names the row, never its contents."""
+
+    code = "STORED_DATA_INVALID"
+
+#: additive columns of tables that ``create_all`` may find already created by an older build
+_ADDED_COLUMNS: dict[str, dict[str, str]] = {
+    "expenses": {"instance_key": "VARCHAR(64)", "idempotency_key": "VARCHAR(128)"},
+}
+
+
+def _upgrade_schema(engine: Engine) -> None:
+    """Add the nullable columns / indexes a database from an older build is missing.
+
+    There is no migration tool in the project; this covers only additive, nullable changes
+    so that an existing database keeps working. Nothing is dropped or rewritten.
+    """
+    with engine.begin() as conn:
+        existing = inspect(conn)
+        for table_name, columns in _ADDED_COLUMNS.items():
+            present = {c["name"] for c in existing.get_columns(table_name)}
+            for name, ddl in columns.items():
+                if name not in present:
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {name} {ddl}"))
+        for table in Base.metadata.sorted_tables:
+            for index in table.indexes:
+                index.create(conn, checkfirst=True)
 
 
 def make_engine(url: str = "sqlite:///:memory:", **kwargs: Any) -> Engine:
@@ -128,7 +171,17 @@ def make_engine(url: str = "sqlite:///:memory:", **kwargs: Any) -> Engine:
     # context_json holds coerced variables (Decimal, date); store those as strings
     kwargs.setdefault("json_serializer", lambda value: json.dumps(value, default=str))
     engine = create_engine(url, **kwargs)
+    if engine.dialect.name == "sqlite":
+
+        @event.listens_for(engine, "connect")
+        def _enforce_foreign_keys(dbapi_connection: Any, _record: Any) -> None:
+            # SQLite ignores FOREIGN KEY / ON DELETE CASCADE unless asked on every connection
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
     Base.metadata.create_all(engine)
+    _upgrade_schema(engine)
     return engine
 
 
@@ -139,7 +192,15 @@ def _fields(model_cls: type, contract: Any) -> dict[str, Any]:
 
 def _contract(contract_cls: type, row: Any) -> Any:
     names = contract_cls.model_fields  # type: ignore[attr-defined]
-    return contract_cls.model_validate({k: getattr(row, k) for k in names if hasattr(row, k)})
+    try:
+        return contract_cls.model_validate({k: getattr(row, k) for k in names if hasattr(row, k)})
+    except ValidationError as exc:
+        key = inspect(row).identity
+        fields = sorted({str(e["loc"][0]) for e in exc.errors() if e["loc"]})
+        raise StoredDataError(
+            f"Stored {type(row).__tablename__} row {key[0] if key else '?'} is not readable "
+            f"(invalid: {', '.join(fields)})"
+        ) from exc
 
 
 @dataclass(frozen=True)
@@ -189,7 +250,7 @@ class WorkflowRepository:
             row = s.get(WorkflowInstanceRow, inst.instance_id, with_for_update=True)
             if expected_row_version is None:
                 if row is not None:
-                    raise ConcurrencyError(f"Instance {inst.instance_id} already exists")
+                    raise InstanceAlreadyExistsError(f"Instance {inst.instance_id} already exists")
                 row = WorkflowInstanceRow(**_fields(WorkflowInstanceRow, inst), row_version=1)
                 s.add(row)
             else:
@@ -273,11 +334,42 @@ class WorkflowRepository:
             s.delete(gone)
 
     @_db_errors
-    def add_expense(self, expense: ExpenseEntry) -> None:
-        with self._sessions.begin() as s:
-            if s.get(WorkflowInstanceRow, expense.instance_id) is None:
-                raise InstanceNotFoundError(expense.instance_id)
-            s.add(ExpenseRow(**_fields(ExpenseRow, expense)))
+    def add_expense(self, expense: ExpenseEntry) -> ExpenseEntry:
+        """Store ``expense`` and return the stored entry.
+
+        With an ``idempotency_key`` the entry already stored under that key (for the same
+        instance) is returned instead of writing a second row; the caller compares it
+        with what was asked. This also holds when two requests race: the unique index
+        refuses the second insert, and the first one's row is returned.
+        """
+        key = expense.idempotency_key
+        try:
+            with self._sessions.begin() as s:
+                if s.get(WorkflowInstanceRow, expense.instance_id) is None:
+                    raise InstanceNotFoundError(expense.instance_id)
+                if key is not None:
+                    existing = self._expense_by_key(s, expense.instance_id, key)
+                    if existing is not None:
+                        return existing
+                s.add(ExpenseRow(**_fields(ExpenseRow, expense)))
+        except IntegrityError:
+            if key is None:
+                raise
+            with self._sessions() as s:
+                existing = self._expense_by_key(s, expense.instance_id, key)
+            if existing is None:
+                raise
+            return existing
+        return expense
+
+    @staticmethod
+    def _expense_by_key(s: Session, instance_id: str, key: str) -> ExpenseEntry | None:
+        row = s.scalar(
+            select(ExpenseRow).where(
+                ExpenseRow.instance_id == instance_id, ExpenseRow.idempotency_key == key
+            )
+        )
+        return None if row is None else _contract(ExpenseEntry, row)
 
     @_db_errors
     def complete_external_action(
@@ -338,7 +430,14 @@ class WorkflowRepository:
             q = select(WorkflowInstanceRow).order_by(WorkflowInstanceRow.created_at)
             if customer_id:
                 q = q.where(WorkflowInstanceRow.customer_id == customer_id)
-            return [_contract(WorkflowInstanceState, r) for r in s.scalars(q)]
+            out: list[WorkflowInstanceState] = []
+            for row in s.scalars(q):
+                try:
+                    out.append(_contract(WorkflowInstanceState, row))
+                except StoredDataError as exc:
+                    # one unreadable row must not take the whole list down for everyone
+                    log.error("Skipping unreadable instance in list: %s", exc)
+            return out
 
     @_db_errors
     def definition_keys_in_use(self) -> set[tuple[str, str]]:

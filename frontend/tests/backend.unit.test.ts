@@ -2,8 +2,8 @@
 import { describe, expect, it } from 'vitest'
 import { BackendClient, BackendError } from '../src/shared/backend/client'
 import { IntegratedBackend, applyProfileAction, emptyProfile, routeOf } from '../src/shared/backend/integrated'
-import { actorRoleFor, errorFor, roleLabel, stateFor } from '../src/shared/backend/mapping'
-import type { Action } from '../src/shared/types'
+import { actorRoleFor, errorFor, roleLabel, stateFor, templateJourney } from '../src/shared/backend/mapping'
+import type { Action, OnboardCustomerInput } from '../src/shared/types'
 
 type Call = { method: string; url: string; body: unknown }
 
@@ -131,6 +131,99 @@ describe('mapping', () => {
     expect(errorFor(new BackendError('conflict', 'x', 409, 'CONCURRENT_MODIFICATION'), true).code).toBe('backend_concurrent')
     expect(errorFor(new BackendError('conflict', 'x', 409, 'VERSION_CONFLICT'), true).code).toBe('backend_concurrent')
     expect(errorFor(new BackendError('network', 'x'), true).next_step).toContain('Nothing was changed')
+  })
+})
+
+describe('starting a journey: what the workflow needs first', () => {
+  const TYPES = ['PLOT', 'INDIVIDUAL_HOUSE', 'VILLA', 'APARTMENT', 'COMMERCIAL']
+  const summary = (id: string, required: boolean) => ({
+    workflow_id: id,
+    workflow_version: '1.0.0',
+    workflow_name: id,
+    is_active: true,
+    task_count: 3,
+    phase_count: 1,
+    variants: TYPES,
+    required_context: required ? [{ variable_name: 'property_type', data_type: 'ENUM', allowed_values: TYPES }] : []
+  })
+  const workflows = [summary('WF_TN_NEWRES', false), summary('WF_TN_PURCHASE', true)]
+  const created = { instance_state: { instance_id: 'I' }, task_states: [], events: [], external_actions: [] }
+  const input = (journey: string, answers?: Record<string, string>): OnboardCustomerInput => ({
+    name: 'Test Customer',
+    phone: '',
+    journey_id: journey,
+    district: 'Coimbatore',
+    town: '',
+    site_address: '',
+    budget_amount: null,
+    preferences: { style: '', materials: [], priorities: [], contact_medium: 'whatsapp', language: 'en' },
+    ...(answers ? { answers } : {})
+  })
+
+  it('the journey choice carries the property types the service allows, and nothing for construction', () => {
+    expect(templateJourney(workflows[1]).required_inputs).toEqual([{ name: 'property_type', options: TYPES }])
+    expect(templateJourney(workflows[0]).required_inputs).toEqual([])
+    // a service that does not report required_context yet still gives a usable choice
+    const { required_context: _dropped, ...older } = workflows[1]
+    expect(templateJourney(older).required_inputs).toEqual([])
+  })
+
+  it.each(TYPES)('a purchase journey sends the chosen property type %s in the context', async (type) => {
+    const { api, calls } = client([json(200, workflows), json(201, created)])
+    const outcome = await new IntegratedBackend(api).run({ type: 'customer.onboard', input: input('WF_TN_PURCHASE', { property_type: type }) })
+    expect(outcome.ok).toBe(true)
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(['GET http://service.test/workflows', 'POST http://service.test/instances'])
+    expect(calls[1].body).toMatchObject({ workflow_id: 'WF_TN_PURCHASE', context: { property_type: type }, total_budget: '0' })
+    expect(calls[1].body).not.toHaveProperty('actor_role_id')
+  })
+
+  it.each([undefined, {}, { property_type: '' }, { property_type: 'BUNGALOW' }, { other: 'PLOT' }])('a purchase journey without a supported property type is refused before anything is created (%o)', async (answers) => {
+    const { api, calls } = client([json(200, workflows)])
+    const outcome = await new IntegratedBackend(api).run({ type: 'customer.onboard', input: input('WF_TN_PURCHASE', answers as Record<string, string> | undefined) })
+    expect(outcome).toMatchObject({ ok: false, error: { code: 'journey_input_required' } })
+    expect(outcome.ok ? '' : outcome.error.next_step).not.toBe('')
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0)
+  })
+
+  describe('a required value that is not a choice (the app cannot ask for it)', () => {
+    // not the current dataset: property_value is not required today. This guards the app if a number ever is.
+    const needsNumber = { ...summary('WF_TN_PURCHASE', true), required_context: [...summary('WF_TN_PURCHASE', true).required_context, { variable_name: 'property_value', data_type: 'NUMBER', allowed_values: [] as string[] }] }
+
+    it('the journey choice says which value cannot be collected, and still offers the property types', () => {
+      const journey = templateJourney(needsNumber)
+      expect(journey.unsupported_inputs).toEqual(['property_value'])
+      expect(journey.required_inputs).toEqual([{ name: 'property_type', options: TYPES }])
+      expect(templateJourney(workflows[1]).unsupported_inputs).toEqual([])
+      expect(templateJourney(workflows[0]).unsupported_inputs).toEqual([])
+    })
+
+    it.each([{ property_type: 'PLOT' }, { property_type: 'PLOT', property_value: '5000000' }, undefined])('the journey is refused with the missing input named, and nothing is created (%o)', async (answers) => {
+      const { api, calls } = client([json(200, [workflows[0], needsNumber])])
+      const outcome = await new IntegratedBackend(api).run({ type: 'customer.onboard', input: input('WF_TN_PURCHASE', answers as Record<string, string> | undefined) })
+      expect(outcome).toMatchObject({ ok: false, error: { code: 'journey_input_unsupported' } })
+      if (outcome.ok) throw new Error('expected a refusal')
+      expect(outcome.error.message).toContain('property_value')
+      expect(outcome.error.next_step).toContain('property_value')
+      expect(outcome.error.message).not.toContain('{input}')
+      // never sent without the value, and never with a made-up one
+      expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0)
+    })
+
+    it('the property-type flow is unchanged when every required value is a choice', async () => {
+      const { api, calls } = client([json(200, workflows), json(201, created)])
+      const outcome = await new IntegratedBackend(api).run({ type: 'customer.onboard', input: input('WF_TN_PURCHASE', { property_type: 'VILLA' }) })
+      expect(outcome.ok).toBe(true)
+      expect(calls[1].body).toMatchObject({ workflow_id: 'WF_TN_PURCHASE', context: { property_type: 'VILLA' } })
+      expect(Object.keys((calls[1].body as { context: Record<string, string> }).context)).toEqual(['property_type'])
+    })
+  })
+
+  it('a construction journey sends no context: the service chooses and stores the approval route', async () => {
+    const { api, calls } = client([json(200, workflows), json(201, created)])
+    const outcome = await new IntegratedBackend(api).run({ type: 'customer.onboard', input: input('WF_TN_NEWRES', { property_type: 'PLOT' }) })
+    expect(outcome.ok).toBe(true)
+    expect(calls[1].body).toMatchObject({ workflow_id: 'WF_TN_NEWRES' })
+    expect(calls[1].body).not.toHaveProperty('context')
   })
 })
 

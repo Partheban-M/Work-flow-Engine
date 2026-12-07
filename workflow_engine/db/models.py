@@ -8,7 +8,7 @@ Columns follow the v3 workbook runtime sheets (``workflow_instances``, ``task_in
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import JSON, ForeignKey, Index, Integer, Numeric, String, Text
@@ -33,7 +33,44 @@ class UtcDateTime(TypeDecorator[datetime]):
         return None if value is None else value.replace(tzinfo=UTC)
 
 
-Money = Numeric(18, 2, asdecimal=True)
+_CENT = Decimal("0.01")
+
+
+class MoneyType(TypeDecorator[Decimal]):
+    """Money, exact to 2 decimal places on every database.
+
+    SQLite has no decimal type: a ``NUMERIC`` column stores a float, which silently rounds
+    amounts above 15 significant digits. On SQLite the amount is therefore written as
+    text; other databases keep ``NUMERIC(18, 2)``. A database created before this type
+    existed still has the old float column; its values read back through ``str`` so that
+    every amount the API accepts (see ``API_MONEY_MAX``) is returned unchanged.
+    """
+
+    impl = Numeric(18, 2, asdecimal=True)
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Any) -> Any:
+        if dialect.name == "sqlite":
+            return dialect.type_descriptor(String(32))
+        return dialect.type_descriptor(Numeric(18, 2, asdecimal=True))
+
+    def process_bind_param(self, value: Any, dialect: Any) -> Any:
+        if value is None:
+            return None
+        amount = Decimal(str(value)).quantize(_CENT)
+        return format(amount, "f") if dialect.name == "sqlite" else amount
+
+    def process_result_value(self, value: Any, dialect: Any) -> Decimal | None:
+        if value is None:
+            return None
+        amount = Decimal(str(value))
+        try:
+            return amount.quantize(_CENT)
+        except InvalidOperation:  # beyond Decimal precision: the contract rejects it on read
+            return amount
+
+
+Money = MoneyType()
 
 
 class Base(DeclarativeBase):
@@ -105,12 +142,20 @@ class StatusHistoryRow(Base):
 
 class ExpenseRow(Base):
     __tablename__ = "expenses"
+    __table_args__ = (
+        # one row per client retry key; rows without a key (NULL) are never deduplicated
+        Index("ux_expenses_idempotency", "instance_id", "idempotency_key", unique=True),
+    )
 
     expense_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     instance_id: Mapped[str] = mapped_column(
         ForeignKey("workflow_instances.instance_id", ondelete="CASCADE"), index=True
     )
     task_id: Mapped[str] = mapped_column(String(64))
+    #: unit of a repeated task (``floor_2``); NULL for a non-repeated task or a legacy row
+    instance_key: Mapped[str | None] = mapped_column(String(64))
+    #: client-supplied retry key, unique within the instance
+    idempotency_key: Mapped[str | None] = mapped_column(String(128))
     amount: Mapped[Decimal] = mapped_column(Money)
     category: Mapped[str | None] = mapped_column(String(64))
     description: Mapped[str | None] = mapped_column(Text)

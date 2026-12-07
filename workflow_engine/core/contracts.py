@@ -1347,6 +1347,10 @@ class ExpenseEntry(FrozenModel):
     expense_id: Id
     instance_id: Id
     task_id: Id
+    #: unit of a repeated task the money was spent on (``None``: not repeated / not stated)
+    instance_key: str | None = None
+    #: client retry key: the same key never records the expense twice
+    idempotency_key: str | None = None
     amount: Annotated[Money, Field(gt=0)]
     category: str | None = None
     description: str | None = None

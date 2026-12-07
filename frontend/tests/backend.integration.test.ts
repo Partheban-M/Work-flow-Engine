@@ -295,4 +295,39 @@ describe.skipIf(!URL)('Customer app against the workflow service', () => {
     const ready = projectIn(await view()).tasks.find((x) => x.state === 'ready')!
     expect(await operator({ action: 'COMPLETE', task_id: ready.backend!.task_id, waiver_approvals: ['R_PROJECT_MANAGER'] })).toBe(403)
   })
+
+  it('the construction journey got its approval route from the service, and it is stored', async () => {
+    const instance = (await raw.getInstance(projectId)).instance_state
+    expect(instance.variant_code).toBe('ROUTE_D')
+    expect(instance.context_json).toMatchObject({ project: { approval_route: 'ROUTE_D' } })
+  })
+
+  it('a purchase journey asks for the property type and the service stores the one chosen', async () => {
+    const purchase = (await view()).journeys.find((j) => j.id === 'WF_TN_PURCHASE')!
+    expect(purchase.required_inputs).toEqual([{ name: 'property_type', options: ['PLOT', 'INDIVIDUAL_HOUSE', 'VILLA', 'APARTMENT', 'COMMERCIAL'] }])
+    const input = { name: 'Test Buyer', phone: '', journey_id: 'WF_TN_PURCHASE', district: 'Coimbatore', town: '', site_address: '', budget_amount: null, preferences: PREFS }
+
+    const count = (await raw.listInstances()).length
+    const refused = await customerApp.run({ type: 'customer.onboard', input })
+    expect(refused).toMatchObject({ ok: false, error: { code: 'journey_input_required' } })
+    expect((await raw.listInstances()).length).toBe(count)
+
+    const outcome = await customerApp.run({ type: 'customer.onboard', input: { ...input, answers: { property_type: 'APARTMENT' } } })
+    if (!outcome.ok) throw new Error(outcome.error.message)
+    const buyer = outcome.created_id ?? ''
+    const [instance] = (await raw.listInstances()).filter((i) => i.customer_id === buyer)
+    expect(instance).toMatchObject({ workflow_id: 'WF_TN_PURCHASE', variant_code: 'APARTMENT', current_status: 'ACTIVE' })
+    const stored = await raw.getInstance(instance.instance_id)
+    expect(stored.instance_state.context_json).toMatchObject({ property_type: 'APARTMENT' })
+    // the journey is a real one: most tasks apply, and the first is ready
+    const open = stored.task_states.filter((s) => s.status === 'NOT_STARTED')
+    expect(open.length).toBeGreaterThan(30)
+    expect(open.some((s) => s.status_reason === 'READY')).toBe(true)
+  })
+
+  it('the service itself refuses a purchase journey without a property type (422)', async () => {
+    const body = { workflow_id: 'WF_TN_PURCHASE', customer_id: 'cus_raw', instance_id: `INST-RAW${Date.now()}`, total_budget: '0' }
+    await expect(raw.createInstance(body)).rejects.toMatchObject({ kind: 'validation', status: 422 })
+    await expect(raw.createInstance({ ...body, context: { property_type: 'BUNGALOW' } })).rejects.toMatchObject({ kind: 'validation', status: 422 })
+  })
 })

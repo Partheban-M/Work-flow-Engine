@@ -78,6 +78,10 @@ export function templateJourney(workflow: WorkflowSummary): Journey {
     summary: { en: t('backend.journey_summary', { tasks: workflow.task_count, phases: workflow.phase_count, version: workflow.workflow_version }) },
     validation_status: 'workflow service',
     detailed: true,
+    // only choices can be asked for here: the service names the values its workbook allows
+    required_inputs: (workflow.required_context ?? []).filter((v) => v.allowed_values.length > 0).map((v) => ({ name: v.variable_name, options: v.allowed_values })),
+    // a required value that is not a choice (a number, a date) cannot be collected here: the journey is refused, never started without it
+    unsupported_inputs: (workflow.required_context ?? []).filter((v) => v.allowed_values.length === 0).map((v) => v.variable_name),
     // the picture tile only needs the count; the real task list arrives with the instance
     stages: [{ id: 'all', title: { en: '' }, steps: Array.from({ length: workflow.task_count }, (_, i) => placeholderStep(i)) }]
   }

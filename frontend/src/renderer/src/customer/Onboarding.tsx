@@ -22,6 +22,8 @@ export function Onboarding({ onDone, onBack }: { onDone: (customerId: string) =>
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
   const [journeyId, setJourneyId] = useState('')
+  // integrated mode: what the workflow service needs to start the chosen journey (purchase: the property type)
+  const [answers, setAnswers] = useState<Record<string, string>>({})
   const [district, setDistrict] = useState('')
   const [town, setTown] = useState('')
   const [address, setAddress] = useState('')
@@ -33,6 +35,25 @@ export function Onboarding({ onDone, onBack }: { onDone: (customerId: string) =>
   if (!data) return null
 
   const last = step === STEPS.length - 1
+  const inputs = choices.find((j) => j.id === journeyId)?.required_inputs ?? []
+  // required values this screen cannot ask for (not a choice): the journey is refused here, with the reason
+  const unsupported = choices.find((j) => j.id === journeyId)?.unsupported_inputs ?? []
+  const unanswered = inputs.filter((i) => !i.options.includes(answers[i.name] ?? ''))
+  /** The service's own value is shown when the app has no wording for it, so no option is ever hidden. */
+  const optionLabel = (name: string, value: string): string => {
+    const key = `backend.input_option.${name}.${value}`
+    const text = t(key)
+    return text === key ? value.replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase()) : text
+  }
+  const inputLabel = (name: string): string => {
+    const key = `backend.input.${name}`
+    const text = t(key)
+    return text === key ? t('backend.input.other') : text
+  }
+  function chooseJourney(id: string): void {
+    if (id !== journeyId) setAnswers({})
+    setJourneyId(id)
+  }
   const budgetNumber = budget.trim() === '' ? null : Number(budget.replace(/[, ]/g, ''))
   const language: Language = prefs.language
 
@@ -40,6 +61,8 @@ export function Onboarding({ onDone, onBack }: { onDone: (customerId: string) =>
   function problem(): string | null {
     if (step === 0 && name.trim() === '') return 'name_required'
     if (step === 1 && journeyId === '') return 'journey_required'
+    if (step === 1 && unsupported.length > 0) return 'journey_input_unsupported'
+    if (step === 1 && unanswered.length > 0) return 'journey_input_required'
     if (step === 2 && district === '') return 'location_required'
     if (step === 3 && budgetNumber !== null && (!Number.isFinite(budgetNumber) || budgetNumber <= 0)) return 'budget_invalid'
     return null
@@ -56,7 +79,7 @@ export function Onboarding({ onDone, onBack }: { onDone: (customerId: string) =>
       if (typeof v.name === 'string') setName(v.name)
     } else if (step === 1) {
       const v = understand(text, [{ key: 'journey', kind: 'option', options: choices.map((j) => ({ value: j.id, words: [lt(j.title), ...(j.words ?? [])] })) }]).values
-      if (typeof v.journey === 'string') setJourneyId(v.journey)
+      if (typeof v.journey === 'string') chooseJourney(v.journey)
     } else if (step === 2) {
       const v = understand(text, [{ key: 'district', kind: 'option', options: options('districts').map((d) => ({ value: d })) }]).values
       if (typeof v.district === 'string') setDistrict(v.district)
@@ -84,7 +107,8 @@ export function Onboarding({ onDone, onBack }: { onDone: (customerId: string) =>
   async function next(): Promise<void> {
     const code = problem()
     if (code) {
-      toast(t(`errors.${code}.message`), 'error', t(`errors.${code}.next`))
+      const vars = { input: unsupported.join(', ') }
+      toast(t(`errors.${code}.message`, vars), 'error', t(`errors.${code}.next`, vars))
       return
     }
     if (!last) {
@@ -97,7 +121,7 @@ export function Onboarding({ onDone, onBack }: { onDone: (customerId: string) =>
     setBusy(true)
     const result = await dispatch({
       type: 'customer.onboard',
-      input: { name, phone, journey_id: journeyId, district, town, site_address: address, budget_amount: budgetNumber, preferences: prefs }
+      input: { name, phone, journey_id: journeyId, district, town, site_address: address, budget_amount: budgetNumber, preferences: prefs, ...(inputs.length > 0 ? { answers } : {}) }
     })
     sending.current = false
     setBusy(false)
@@ -157,7 +181,7 @@ export function Onboarding({ onDone, onBack }: { onDone: (customerId: string) =>
               <PictureTiles
                 options={choices.map((j) => j.id)}
                 value={journeyId}
-                onChange={setJourneyId}
+                onChange={chooseJourney}
                 labelOf={(id) => lt(data.journeys.find((j) => j.id === id)?.title)}
                 artOf={(id) => id}
                 hintOf={(id) => {
@@ -166,6 +190,11 @@ export function Onboarding({ onDone, onBack }: { onDone: (customerId: string) =>
                 }}
                 columns={2}
               />
+              {inputs.map((input) => (
+                <Field key={input.name} label={inputLabel(input.name)} hint={t('backend.input.hint')}>
+                  <PickOne options={input.options} value={answers[input.name] ?? ''} onChange={(v) => setAnswers({ ...answers, [input.name]: v })} labelOf={(v) => optionLabel(input.name, v)} />
+                </Field>
+              ))}
               {!data.meta.backend && <span className="chip demo" style={{ alignSelf: 'flex-start' }}>{t('common.demo_tag')}</span>}
             </div>
           )}
