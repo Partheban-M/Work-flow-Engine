@@ -1,0 +1,1493 @@
+[
+  {
+    "id": "build_new_house_tn",
+    "title": {
+      "en": "Build a house on my own land"
+    },
+    "summary": {
+      "en": "New residential house in Tamil Nadu, from requirement to handover."
+    },
+    "validation_status": "demo, to be validated",
+    "detailed": true,
+    "words": [
+      "build",
+      "construct",
+      "new house",
+      "own land"
+    ],
+    "stages": [
+      {
+        "id": "requirement",
+        "title": {
+          "en": "Requirement"
+        },
+        "steps": [
+          {
+            "id": "req_share",
+            "title": {
+              "en": "Share your requirements"
+            },
+            "kind": "document",
+            "actor_role": "customer",
+            "depends_on": [],
+            "due_in_days": 2
+          },
+          {
+            "id": "req_site_visit",
+            "title": {
+              "en": "Site visit and measurement"
+            },
+            "kind": "work",
+            "actor_role": "architect",
+            "depends_on": [
+              "req_share"
+            ],
+            "skill": "site_measurement"
+          },
+          {
+            "id": "req_budget",
+            "title": {
+              "en": "Confirm your budget range"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "req_site_visit"
+            ],
+            "due_in_days": 2
+          }
+        ],
+        "track": "construction"
+      },
+      {
+        "id": "design",
+        "title": {
+          "en": "Design"
+        },
+        "steps": [
+          {
+            "id": "des_concept",
+            "title": {
+              "en": "Prepare concept floor plan"
+            },
+            "kind": "work",
+            "actor_role": "architect",
+            "depends_on": [
+              "req_budget"
+            ],
+            "skill": "residential_design"
+          },
+          {
+            "id": "des_approve_plan",
+            "title": {
+              "en": "Approve the floor plan"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "des_concept"
+            ],
+            "due_in_days": 3,
+            "addons": [
+              "architect"
+            ]
+          },
+          {
+            "id": "des_working",
+            "title": {
+              "en": "Prepare working drawings"
+            },
+            "kind": "work",
+            "actor_role": "architect",
+            "depends_on": [
+              "des_approve_plan"
+            ],
+            "skill": "residential_design"
+          }
+        ],
+        "track": "construction"
+      },
+      {
+        "id": "paperwork",
+        "title": {
+          "en": "Approvals and paperwork"
+        },
+        "steps": [
+          {
+            "id": "pap_land_docs",
+            "title": {
+              "en": "Share land ownership documents"
+            },
+            "kind": "document",
+            "actor_role": "customer",
+            "depends_on": [
+              "req_budget"
+            ],
+            "due_in_days": 5
+          },
+          {
+            "id": "pap_application",
+            "title": {
+              "en": "Prepare building plan approval application"
+            },
+            "kind": "work",
+            "actor_role": "architect",
+            "depends_on": [
+              "des_working",
+              "pap_land_docs"
+            ],
+            "skill": "residential_design"
+          },
+          {
+            "id": "pap_approval",
+            "title": {
+              "en": "Share the building plan approval copy"
+            },
+            "kind": "document",
+            "actor_role": "customer",
+            "depends_on": [
+              "pap_application"
+            ],
+            "due_in_days": 7
+          }
+        ],
+        "track": "construction"
+      },
+      {
+        "id": "agreement",
+        "title": {
+          "en": "Agreement"
+        },
+        "steps": [
+          {
+            "id": "agr_estimate",
+            "title": {
+              "en": "Review and approve the estimate"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "des_working"
+            ],
+            "due_in_days": 3
+          },
+          {
+            "id": "agr_sign",
+            "title": {
+              "en": "Sign the construction agreement"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "agr_estimate",
+              "pap_approval"
+            ],
+            "due_in_days": 3
+          },
+          {
+            "id": "agr_advance",
+            "title": {
+              "en": "Pay the booking advance"
+            },
+            "kind": "payment",
+            "actor_role": "customer",
+            "depends_on": [
+              "agr_sign"
+            ],
+            "due_in_days": 3
+          }
+        ],
+        "track": "construction"
+      },
+      {
+        "id": "foundation",
+        "title": {
+          "en": "Foundation"
+        },
+        "steps": [
+          {
+            "id": "fnd_clearing",
+            "title": {
+              "en": "Site clearing and marking"
+            },
+            "kind": "work",
+            "actor_role": "labour",
+            "depends_on": [
+              "agr_advance"
+            ],
+            "skill": "site_work"
+          },
+          {
+            "id": "fnd_payment",
+            "title": {
+              "en": "Pay the foundation start payment"
+            },
+            "kind": "payment",
+            "actor_role": "customer",
+            "depends_on": [
+              "agr_advance"
+            ],
+            "due_in_days": 3
+          },
+          {
+            "id": "fnd_materials",
+            "title": {
+              "en": "Deliver foundation materials"
+            },
+            "kind": "supply",
+            "actor_role": "vendor",
+            "depends_on": [
+              "agr_advance"
+            ],
+            "category": "building_materials"
+          },
+          {
+            "id": "fnd_work",
+            "title": {
+              "en": "Foundation work"
+            },
+            "kind": "work",
+            "actor_role": "labour",
+            "depends_on": [
+              "fnd_clearing",
+              "fnd_materials"
+            ],
+            "skill": "masonry",
+            "addons": [
+              "building_materials"
+            ]
+          },
+          {
+            "id": "fnd_inspection",
+            "title": {
+              "en": "Foundation inspection"
+            },
+            "kind": "inspection",
+            "actor_role": "quality_checker",
+            "depends_on": [
+              "fnd_work"
+            ],
+            "checklist": [
+              {
+                "en": "Work matches the approved drawing"
+              },
+              {
+                "en": "Measurements checked on site"
+              },
+              {
+                "en": "Materials used match the approved list"
+              },
+              {
+                "en": "Site left clean and safe"
+              }
+            ]
+          }
+        ],
+        "track": "construction"
+      },
+      {
+        "id": "structure",
+        "title": {
+          "en": "Structure"
+        },
+        "steps": [
+          {
+            "id": "str_walkthrough",
+            "title": {
+              "en": "Walk through structure drawings on site"
+            },
+            "kind": "work",
+            "actor_role": "architect",
+            "depends_on": [
+              "fnd_clearing"
+            ],
+            "skill": "residential_design"
+          },
+          {
+            "id": "str_approve_list",
+            "title": {
+              "en": "Approve the structure material list"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "agr_advance"
+            ],
+            "due_in_days": 2,
+            "addons": [
+              "architect",
+              "building_materials"
+            ]
+          },
+          {
+            "id": "str_materials",
+            "title": {
+              "en": "Deliver structure materials"
+            },
+            "kind": "supply",
+            "actor_role": "vendor",
+            "depends_on": [
+              "str_approve_list"
+            ],
+            "category": "building_materials"
+          },
+          {
+            "id": "str_work",
+            "title": {
+              "en": "Walls and roof slab work"
+            },
+            "kind": "work",
+            "actor_role": "labour",
+            "depends_on": [
+              "fnd_inspection",
+              "str_materials"
+            ],
+            "skill": "masonry",
+            "addons": [
+              "building_materials"
+            ]
+          },
+          {
+            "id": "str_inspection",
+            "title": {
+              "en": "Structure inspection"
+            },
+            "kind": "inspection",
+            "actor_role": "quality_checker",
+            "depends_on": [
+              "str_work"
+            ],
+            "checklist": [
+              {
+                "en": "Work matches the approved drawing"
+              },
+              {
+                "en": "Measurements checked on site"
+              },
+              {
+                "en": "Materials used match the approved list"
+              },
+              {
+                "en": "Site left clean and safe"
+              }
+            ]
+          },
+          {
+            "id": "str_payment",
+            "title": {
+              "en": "Pay the structure stage payment"
+            },
+            "kind": "payment",
+            "actor_role": "customer",
+            "depends_on": [
+              "str_inspection"
+            ],
+            "due_in_days": 3
+          }
+        ],
+        "track": "construction"
+      },
+      {
+        "id": "finishes",
+        "title": {
+          "en": "Services and finishes"
+        },
+        "steps": [
+          {
+            "id": "fin_flooring_choice",
+            "title": {
+              "en": "Choose your flooring"
+            },
+            "kind": "choice",
+            "actor_role": "customer",
+            "depends_on": [
+              "agr_advance"
+            ],
+            "due_in_days": 4,
+            "options": [
+              {
+                "en": "Vitrified tiles",
+                "art": "swatch:vitrified",
+                "words": [
+                  "vitrified",
+                  "vitrified tile"
+                ]
+              },
+              {
+                "en": "Granite",
+                "art": "swatch:granite",
+                "words": [
+                  "granite"
+                ]
+              },
+              {
+                "en": "Marble",
+                "art": "swatch:marble",
+                "words": [
+                  "marble"
+                ]
+              },
+              {
+                "en": "Athangudi tiles",
+                "art": "swatch:athangudi",
+                "words": [
+                  "athangudi",
+                  "attangudi",
+                  "chettinad tiles"
+                ]
+              }
+            ],
+            "addons": [
+              "tiles_sanitary"
+            ],
+            "library": "flooring"
+          },
+          {
+            "id": "fin_services",
+            "title": {
+              "en": "Electrical and plumbing work"
+            },
+            "kind": "work",
+            "actor_role": "labour",
+            "depends_on": [
+              "str_inspection"
+            ],
+            "skill": "electrical_plumbing",
+            "addons": [
+              "tiles_sanitary"
+            ]
+          },
+          {
+            "id": "fin_tiles",
+            "title": {
+              "en": "Deliver tiles and sanitary items"
+            },
+            "kind": "supply",
+            "actor_role": "vendor",
+            "depends_on": [
+              "fin_flooring_choice",
+              "str_inspection"
+            ],
+            "category": "tiles_sanitary",
+            "addons": [
+              "tiles_sanitary"
+            ]
+          },
+          {
+            "id": "fin_flooring",
+            "title": {
+              "en": "Flooring and tiling"
+            },
+            "kind": "work",
+            "actor_role": "labour",
+            "depends_on": [
+              "fin_services",
+              "fin_tiles"
+            ],
+            "skill": "tiling",
+            "addons": [
+              "tiles_sanitary"
+            ]
+          },
+          {
+            "id": "fin_paint_choice",
+            "title": {
+              "en": "Choose paint colours"
+            },
+            "kind": "choice",
+            "actor_role": "customer",
+            "depends_on": [
+              "str_inspection"
+            ],
+            "due_in_days": 4,
+            "options": [
+              {
+                "en": "Light and neutral",
+                "art": "shade:#EDE6D8",
+                "words": [
+                  "light",
+                  "neutral",
+                  "white",
+                  "cream"
+                ]
+              },
+              {
+                "en": "Warm tones",
+                "art": "shade:#E0A868",
+                "words": [
+                  "warm",
+                  "yellow",
+                  "orange"
+                ]
+              },
+              {
+                "en": "Bold colours",
+                "art": "shade:#2F6DB5",
+                "words": [
+                  "bold",
+                  "bright",
+                  "dark colours",
+                  "blue",
+                  "red"
+                ]
+              },
+              {
+                "en": "Decide room by room with the painter",
+                "art": "painter",
+                "words": [
+                  "room by room",
+                  "painter",
+                  "decide later"
+                ]
+              }
+            ],
+            "addons": [
+              "paints"
+            ],
+            "library": "paint"
+          },
+          {
+            "id": "fin_painting",
+            "title": {
+              "en": "Painting"
+            },
+            "kind": "work",
+            "actor_role": "labour",
+            "depends_on": [
+              "fin_flooring",
+              "fin_paint_choice"
+            ],
+            "skill": "painting",
+            "addons": [
+              "paints"
+            ]
+          },
+          {
+            "id": "fin_inspection",
+            "title": {
+              "en": "Finishing inspection"
+            },
+            "kind": "inspection",
+            "actor_role": "quality_checker",
+            "depends_on": [
+              "fin_painting"
+            ],
+            "checklist": [
+              {
+                "en": "Finishes match your choices"
+              },
+              {
+                "en": "Electrical points tested"
+              },
+              {
+                "en": "Plumbing tested for leaks"
+              },
+              {
+                "en": "Doors and windows open and close properly"
+              },
+              {
+                "en": "Site left clean and safe"
+              }
+            ]
+          }
+        ],
+        "track": "construction"
+      },
+      {
+        "id": "handover",
+        "title": {
+          "en": "Handover"
+        },
+        "steps": [
+          {
+            "id": "hnd_walkthrough",
+            "title": {
+              "en": "Final walkthrough with you"
+            },
+            "kind": "work",
+            "actor_role": "coordinator",
+            "depends_on": [
+              "fin_inspection"
+            ]
+          },
+          {
+            "id": "hnd_payment",
+            "title": {
+              "en": "Pay the final payment"
+            },
+            "kind": "payment",
+            "actor_role": "customer",
+            "depends_on": [
+              "hnd_walkthrough"
+            ],
+            "due_in_days": 3
+          },
+          {
+            "id": "hnd_confirm",
+            "title": {
+              "en": "Confirm you received keys and documents"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "hnd_payment"
+            ],
+            "due_in_days": 2
+          }
+        ],
+        "track": "construction"
+      },
+      {
+        "id": "loan_setup",
+        "title": {
+          "en": "Getting the loan"
+        },
+        "track": "loan",
+        "steps": [
+          {
+            "id": "loan_docs",
+            "title": {
+              "en": "Share your income and identity papers for the loan"
+            },
+            "kind": "document",
+            "actor_role": "customer",
+            "depends_on": [
+              "req_budget"
+            ],
+            "due_in_days": 5
+          },
+          {
+            "id": "loan_apply",
+            "title": {
+              "en": "Help you apply for the home loan"
+            },
+            "kind": "work",
+            "actor_role": "coordinator",
+            "depends_on": [
+              "loan_docs",
+              "agr_estimate"
+            ]
+          },
+          {
+            "id": "loan_sanction",
+            "title": {
+              "en": "Share the loan sanction letter"
+            },
+            "kind": "document",
+            "actor_role": "customer",
+            "depends_on": [
+              "loan_apply"
+            ],
+            "due_in_days": 7
+          }
+        ]
+      },
+      {
+        "id": "loan_release",
+        "title": {
+          "en": "Loan instalments"
+        },
+        "track": "loan",
+        "steps": [
+          {
+            "id": "loan_inst_1",
+            "title": {
+              "en": "Confirm the first loan instalment reached you"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "loan_sanction",
+              "fnd_inspection"
+            ],
+            "due_in_days": 3
+          },
+          {
+            "id": "loan_inst_2",
+            "title": {
+              "en": "Confirm the second loan instalment reached you"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "loan_inst_1",
+              "str_inspection"
+            ],
+            "due_in_days": 3
+          },
+          {
+            "id": "loan_inst_3",
+            "title": {
+              "en": "Confirm the final loan instalment reached you"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "loan_inst_2",
+              "fin_inspection"
+            ],
+            "due_in_days": 3
+          }
+        ]
+      },
+      {
+        "id": "fun_start",
+        "title": {
+          "en": "Ground-breaking function"
+        },
+        "track": "function",
+        "steps": [
+          {
+            "id": "fun_gb_date",
+            "title": {
+              "en": "Confirm the date for the ground-breaking function"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "agr_sign"
+            ],
+            "due_in_days": 3
+          },
+          {
+            "id": "fun_gb_done",
+            "title": {
+              "en": "Confirm the ground-breaking function is over"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "fun_gb_date"
+            ],
+            "due_in_days": 3
+          }
+        ]
+      },
+      {
+        "id": "fun_housewarming",
+        "title": {
+          "en": "House-warming function"
+        },
+        "track": "function",
+        "steps": [
+          {
+            "id": "fun_hw_plan",
+            "title": {
+              "en": "Choose when to hold the house-warming"
+            },
+            "kind": "choice",
+            "actor_role": "customer",
+            "depends_on": [
+              "fun_gb_done"
+            ],
+            "due_in_days": 6,
+            "options": [
+              {
+                "en": "As soon as the house is ready",
+                "art": "calendar_ready",
+                "words": [
+                  "as soon as",
+                  "when the house is ready",
+                  "immediately",
+                  "soon"
+                ]
+              },
+              {
+                "en": "On a date our family fixes",
+                "art": "calendar_family",
+                "words": [
+                  "family fixes",
+                  "auspicious",
+                  "our date",
+                  "family date",
+                  "a date"
+                ]
+              },
+              {
+                "en": "Not decided yet",
+                "art": "undecided",
+                "words": [
+                  "not decided",
+                  "not sure",
+                  "later",
+                  "don't know"
+                ]
+              }
+            ],
+            "addons": [
+              "catering",
+              "function_services"
+            ]
+          },
+          {
+            "id": "fun_hw_food",
+            "title": {
+              "en": "Choose who arranges the food"
+            },
+            "kind": "choice",
+            "actor_role": "customer",
+            "depends_on": [
+              "fun_hw_plan"
+            ],
+            "due_in_days": 6,
+            "options": [
+              {
+                "en": "Our family will arrange",
+                "art": "family_cook",
+                "words": [
+                  "our family",
+                  "family will",
+                  "we will cook",
+                  "ourselves"
+                ]
+              },
+              {
+                "en": "Book a caterer",
+                "art": "caterer",
+                "words": [
+                  "caterer",
+                  "catering",
+                  "book"
+                ]
+              }
+            ],
+            "addons": [
+              "catering"
+            ]
+          },
+          {
+            "id": "fun_hw_decor",
+            "title": {
+              "en": "Deliver decoration and seating"
+            },
+            "kind": "supply",
+            "actor_role": "vendor",
+            "depends_on": [
+              "fun_hw_food",
+              "fin_inspection"
+            ],
+            "category": "function_services"
+          },
+          {
+            "id": "fun_hw_done",
+            "title": {
+              "en": "Confirm the house-warming is over"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "fun_hw_decor",
+              "hnd_confirm"
+            ],
+            "due_in_days": 2
+          }
+        ]
+      }
+    ],
+    "tracks": [
+      {
+        "id": "construction",
+        "title": {
+          "en": "Construction"
+        },
+        "art": "construction"
+      },
+      {
+        "id": "loan",
+        "title": {
+          "en": "Home loan"
+        },
+        "art": "loan"
+      },
+      {
+        "id": "function",
+        "title": {
+          "en": "Functions"
+        },
+        "art": "function"
+      }
+    ]
+  },
+  {
+    "id": "buy_land",
+    "title": {
+      "en": "Buy land"
+    },
+    "summary": {
+      "en": "Find, check and buy a plot."
+    },
+    "validation_status": "demo, to be validated",
+    "detailed": false,
+    "words": [
+      "land",
+      "plot",
+      "site"
+    ],
+    "stages": [
+      {
+        "id": "requirement",
+        "title": {
+          "en": "Requirement"
+        },
+        "steps": [
+          {
+            "id": "req_share",
+            "title": {
+              "en": "Share what kind of plot you want"
+            },
+            "kind": "document",
+            "actor_role": "customer",
+            "depends_on": [],
+            "due_in_days": 2
+          },
+          {
+            "id": "req_budget",
+            "title": {
+              "en": "Confirm your budget range"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "req_share"
+            ],
+            "due_in_days": 2
+          }
+        ]
+      },
+      {
+        "id": "shortlist",
+        "title": {
+          "en": "Shortlist and visit"
+        },
+        "steps": [
+          {
+            "id": "sl_shortlist",
+            "title": {
+              "en": "Shortlist plots for you"
+            },
+            "kind": "work",
+            "actor_role": "coordinator",
+            "depends_on": [
+              "req_budget"
+            ]
+          },
+          {
+            "id": "sl_visit",
+            "title": {
+              "en": "Visit the shortlisted plots"
+            },
+            "kind": "work",
+            "actor_role": "coordinator",
+            "depends_on": [
+              "sl_shortlist"
+            ]
+          },
+          {
+            "id": "sl_pick",
+            "title": {
+              "en": "Confirm the plot you want"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "sl_visit"
+            ],
+            "due_in_days": 5
+          }
+        ]
+      },
+      {
+        "id": "checks",
+        "title": {
+          "en": "Checks"
+        },
+        "steps": [
+          {
+            "id": "chk_docs",
+            "title": {
+              "en": "Share the seller documents you received"
+            },
+            "kind": "document",
+            "actor_role": "customer",
+            "depends_on": [
+              "sl_pick"
+            ],
+            "due_in_days": 5
+          },
+          {
+            "id": "chk_review",
+            "title": {
+              "en": "Document review"
+            },
+            "kind": "work",
+            "actor_role": "coordinator",
+            "depends_on": [
+              "chk_docs"
+            ]
+          },
+          {
+            "id": "chk_measure",
+            "title": {
+              "en": "Measure the plot on site"
+            },
+            "kind": "work",
+            "actor_role": "architect",
+            "depends_on": [
+              "sl_pick"
+            ],
+            "skill": "site_measurement"
+          }
+        ]
+      },
+      {
+        "id": "purchase",
+        "title": {
+          "en": "Purchase and handover"
+        },
+        "steps": [
+          {
+            "id": "pur_terms",
+            "title": {
+              "en": "Approve the final terms"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "chk_review",
+              "chk_measure"
+            ],
+            "due_in_days": 3
+          },
+          {
+            "id": "pur_advance",
+            "title": {
+              "en": "Pay the advance"
+            },
+            "kind": "payment",
+            "actor_role": "customer",
+            "depends_on": [
+              "pur_terms"
+            ],
+            "due_in_days": 3
+          },
+          {
+            "id": "pur_register",
+            "title": {
+              "en": "Share the registered document copy"
+            },
+            "kind": "document",
+            "actor_role": "customer",
+            "depends_on": [
+              "pur_advance"
+            ],
+            "due_in_days": 10
+          },
+          {
+            "id": "pur_handover",
+            "title": {
+              "en": "Confirm the plot is handed over"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "pur_register"
+            ],
+            "due_in_days": 2
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "buy_used_house",
+    "title": {
+      "en": "Buy a used or old house"
+    },
+    "summary": {
+      "en": "Find a house, check its condition and papers, and buy it."
+    },
+    "validation_status": "demo, to be validated",
+    "detailed": false,
+    "words": [
+      "used",
+      "old house",
+      "resale",
+      "second hand"
+    ],
+    "stages": [
+      {
+        "id": "requirement",
+        "title": {
+          "en": "Requirement"
+        },
+        "steps": [
+          {
+            "id": "req_share",
+            "title": {
+              "en": "Share what kind of house you want"
+            },
+            "kind": "document",
+            "actor_role": "customer",
+            "depends_on": [],
+            "due_in_days": 2
+          },
+          {
+            "id": "req_budget",
+            "title": {
+              "en": "Confirm your budget range"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "req_share"
+            ],
+            "due_in_days": 2
+          }
+        ]
+      },
+      {
+        "id": "shortlist",
+        "title": {
+          "en": "Shortlist and visit"
+        },
+        "steps": [
+          {
+            "id": "sl_shortlist",
+            "title": {
+              "en": "Shortlist houses for you"
+            },
+            "kind": "work",
+            "actor_role": "coordinator",
+            "depends_on": [
+              "req_budget"
+            ]
+          },
+          {
+            "id": "sl_visit",
+            "title": {
+              "en": "Visit the shortlisted houses"
+            },
+            "kind": "work",
+            "actor_role": "coordinator",
+            "depends_on": [
+              "sl_shortlist"
+            ]
+          },
+          {
+            "id": "sl_pick",
+            "title": {
+              "en": "Confirm the house you want"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "sl_visit"
+            ],
+            "due_in_days": 5
+          }
+        ]
+      },
+      {
+        "id": "checks",
+        "title": {
+          "en": "Checks"
+        },
+        "steps": [
+          {
+            "id": "chk_condition",
+            "title": {
+              "en": "Check the condition of the house"
+            },
+            "kind": "work",
+            "actor_role": "quality_checker",
+            "depends_on": [
+              "sl_pick"
+            ],
+            "skill": "building_inspection"
+          },
+          {
+            "id": "chk_docs",
+            "title": {
+              "en": "Share the seller documents you received"
+            },
+            "kind": "document",
+            "actor_role": "customer",
+            "depends_on": [
+              "sl_pick"
+            ],
+            "due_in_days": 5
+          },
+          {
+            "id": "chk_review",
+            "title": {
+              "en": "Document review"
+            },
+            "kind": "work",
+            "actor_role": "coordinator",
+            "depends_on": [
+              "chk_docs"
+            ]
+          },
+          {
+            "id": "chk_repairs",
+            "title": {
+              "en": "List repairs and changes needed"
+            },
+            "kind": "work",
+            "actor_role": "architect",
+            "depends_on": [
+              "chk_condition"
+            ],
+            "skill": "residential_design"
+          }
+        ]
+      },
+      {
+        "id": "purchase",
+        "title": {
+          "en": "Purchase and handover"
+        },
+        "steps": [
+          {
+            "id": "pur_terms",
+            "title": {
+              "en": "Approve the final terms"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "chk_review",
+              "chk_repairs"
+            ],
+            "due_in_days": 3
+          },
+          {
+            "id": "pur_advance",
+            "title": {
+              "en": "Pay the advance"
+            },
+            "kind": "payment",
+            "actor_role": "customer",
+            "depends_on": [
+              "pur_terms"
+            ],
+            "due_in_days": 3
+          },
+          {
+            "id": "pur_register",
+            "title": {
+              "en": "Share the registered document copy"
+            },
+            "kind": "document",
+            "actor_role": "customer",
+            "depends_on": [
+              "pur_advance"
+            ],
+            "due_in_days": 10
+          },
+          {
+            "id": "pur_handover",
+            "title": {
+              "en": "Confirm you received the keys"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "pur_register"
+            ],
+            "due_in_days": 2
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "buy_furnished_house",
+    "title": {
+      "en": "Buy a fully furnished house"
+    },
+    "summary": {
+      "en": "Find a ready house with furniture, check it and move in."
+    },
+    "validation_status": "demo, to be validated",
+    "detailed": false,
+    "words": [
+      "furnished",
+      "ready to move"
+    ],
+    "stages": [
+      {
+        "id": "requirement",
+        "title": {
+          "en": "Requirement"
+        },
+        "steps": [
+          {
+            "id": "req_share",
+            "title": {
+              "en": "Share what kind of house you want"
+            },
+            "kind": "document",
+            "actor_role": "customer",
+            "depends_on": [],
+            "due_in_days": 2
+          },
+          {
+            "id": "req_budget",
+            "title": {
+              "en": "Confirm your budget range"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "req_share"
+            ],
+            "due_in_days": 2
+          }
+        ]
+      },
+      {
+        "id": "shortlist",
+        "title": {
+          "en": "Shortlist and visit"
+        },
+        "steps": [
+          {
+            "id": "sl_shortlist",
+            "title": {
+              "en": "Shortlist furnished houses for you"
+            },
+            "kind": "work",
+            "actor_role": "coordinator",
+            "depends_on": [
+              "req_budget"
+            ]
+          },
+          {
+            "id": "sl_visit",
+            "title": {
+              "en": "Visit the shortlisted houses"
+            },
+            "kind": "work",
+            "actor_role": "coordinator",
+            "depends_on": [
+              "sl_shortlist"
+            ]
+          },
+          {
+            "id": "sl_pick",
+            "title": {
+              "en": "Confirm the house you want"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "sl_visit"
+            ],
+            "due_in_days": 5
+          }
+        ]
+      },
+      {
+        "id": "checks",
+        "title": {
+          "en": "Checks"
+        },
+        "steps": [
+          {
+            "id": "chk_inventory",
+            "title": {
+              "en": "Check furniture and fittings against the list"
+            },
+            "kind": "work",
+            "actor_role": "quality_checker",
+            "depends_on": [
+              "sl_pick"
+            ],
+            "skill": "building_inspection"
+          },
+          {
+            "id": "chk_docs",
+            "title": {
+              "en": "Share the seller documents you received"
+            },
+            "kind": "document",
+            "actor_role": "customer",
+            "depends_on": [
+              "sl_pick"
+            ],
+            "due_in_days": 5
+          },
+          {
+            "id": "chk_review",
+            "title": {
+              "en": "Document review"
+            },
+            "kind": "work",
+            "actor_role": "coordinator",
+            "depends_on": [
+              "chk_docs"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "purchase",
+        "title": {
+          "en": "Purchase and move in"
+        },
+        "steps": [
+          {
+            "id": "pur_terms",
+            "title": {
+              "en": "Approve the final terms"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "chk_review",
+              "chk_inventory"
+            ],
+            "due_in_days": 3
+          },
+          {
+            "id": "pur_advance",
+            "title": {
+              "en": "Pay the advance"
+            },
+            "kind": "payment",
+            "actor_role": "customer",
+            "depends_on": [
+              "pur_terms"
+            ],
+            "due_in_days": 3
+          },
+          {
+            "id": "pur_register",
+            "title": {
+              "en": "Share the registered document copy"
+            },
+            "kind": "document",
+            "actor_role": "customer",
+            "depends_on": [
+              "pur_advance"
+            ],
+            "due_in_days": 10
+          },
+          {
+            "id": "pur_handover",
+            "title": {
+              "en": "Confirm you received the keys and furniture"
+            },
+            "kind": "approval",
+            "actor_role": "customer",
+            "depends_on": [
+              "pur_register"
+            ],
+            "due_in_days": 2
+          }
+        ]
+      }
+    ]
+  }
+]
