@@ -521,6 +521,8 @@ export const en = {
     not_found: { message: 'This item no longer exists.', next: 'Go back and open the list again.' },
     name_required: { message: 'Enter a name.', next: 'Type the name and try again.' },
     journey_required: { message: 'Choose what you want to do.', next: 'Pick one of the options.' },
+    journey_input_required: { message: 'One more choice is needed to start this journey.', next: 'Pick one of the options shown under the journey.' },
+    journey_input_unsupported: { message: 'This journey cannot be started from this app yet. The workflow service needs "{input}", and the app has no way to ask for it.', next: 'Nothing was created. Choose another journey, or tell the INIHOME team that the app must be updated to ask for "{input}".' },
     location_required: { message: 'Choose a district.', next: 'Pick the district where the property is.' },
     budget_invalid: { message: 'The budget must be a number above zero.', next: 'Correct the amount, or leave it empty.' },
     medium_required: { message: 'Choose how you want to be contacted.', next: 'Pick one contact option.' },
@@ -583,6 +585,20 @@ export const en = {
     welcome_other_device: 'Journey started on another device',
     welcome_other_device_hint: 'Name not known on this computer. Customer id {id}',
     journey_summary: '{tasks} tasks in {phases} phases, version {version}',
+    input: {
+      property_type: 'What kind of property are you buying?',
+      other: 'Choose one',
+      hint: 'The steps of your journey depend on this choice.'
+    },
+    input_option: {
+      property_type: {
+        PLOT: 'Plot (land only)',
+        INDIVIDUAL_HOUSE: 'Individual house',
+        VILLA: 'Villa',
+        APARTMENT: 'Apartment',
+        COMMERCIAL: 'Commercial property'
+      }
+    },
     offline: 'The workflow service cannot be reached. You are seeing the last known status. The app keeps trying.',
     connected: 'Workflow service',
     title: 'Workflow service',

@@ -218,6 +218,17 @@ export class IntegratedBackend {
           if (!district) throw new EngineError('location_required')
           const amount = input.budget_amount
           if (amount !== null && (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0)) throw new EngineError('budget_invalid')
+          // what the service says this workflow needs at the start (purchase: the property type)
+          const context: Record<string, string> = {}
+          // A required value that is not a choice cannot be collected by the app. It is never left out and never
+          // given a made-up value: the journey is refused, and the message names what is missing.
+          const unsupported = (workflow.required_context ?? []).filter((v) => v.allowed_values.length === 0).map((v) => v.variable_name)
+          if (unsupported.length > 0) throw new EngineError('journey_input_unsupported', { input: unsupported.join(', ') })
+          for (const needed of workflow.required_context ?? []) {
+            const answer = input.answers?.[needed.variable_name]
+            if (typeof answer !== 'string' || !needed.allowed_values.includes(answer)) throw new EngineError('journey_input_required')
+            context[needed.variable_name] = answer
+          }
           const now = this.clock().toISOString()
           const customer: Customer = {
             id: newId('cus'),
@@ -235,6 +246,7 @@ export class IntegratedBackend {
             customer_id: customer.id,
             instance_id: instanceId,
             total_budget: amount === null ? '0' : amount.toFixed(2),
+            ...(Object.keys(context).length > 0 ? { context } : {}),
             actor_user_id: customer.id
           })
           const site = typeof input.site_address === 'string' && input.site_address.trim() ? input.site_address.trim() : [customer.location.town, district].filter(Boolean).join(', ')

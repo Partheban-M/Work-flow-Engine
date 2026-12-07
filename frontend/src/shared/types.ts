@@ -162,6 +162,17 @@ export interface Journey {
   stages: Stage[]
   /** integrated mode: this journey is the task list of one backend instance, not a choice at onboarding */
   project_id?: string
+  /** integrated mode: choices the workflow service needs before it can start this journey */
+  required_inputs?: JourneyInput[]
+  /** integrated mode: variables the service requires that this app has no way to ask for; the journey cannot be started here */
+  unsupported_inputs?: string[]
+}
+
+/** One choice the service requires at the start, with the values its workbook allows. */
+export interface JourneyInput {
+  /** the service's variable name, for example property_type */
+  name: string
+  options: string[]
 }
 
 export interface TaskHistory {
@@ -466,6 +477,8 @@ export interface OnboardCustomerInput {
   site_address: string
   budget_amount: number | null
   preferences: Preferences
+  /** integrated mode: the answers to the journey's required_inputs, by variable name */
+  answers?: Record<string, string>
 }
 
 export interface OnboardPartnerInput {
