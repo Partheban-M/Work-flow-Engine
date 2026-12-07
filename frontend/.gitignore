@@ -1,0 +1,15 @@
+# installed and built things
+node_modules/
+out/
+dist/
+
+# speech model for voice (about 470 MB, see README "Voice")
+models/
+
+# live demo data: created on first start
+data/workflow_data.json
+data/workflow_data.json.lock
+data/workflow_data.*.backup.json
+data/product_library.json
+data/attachments/
+*.tmp
