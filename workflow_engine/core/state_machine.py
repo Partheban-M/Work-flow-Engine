@@ -147,6 +147,7 @@ from .rule_evaluator import (
     evaluate_task_applicability,
     get_variable,
     merge_context,
+    set_variable,
     validate_and_coerce_context,
 )
 
@@ -332,7 +333,11 @@ def _repeat_keys(
     scope = rule.repeat_scope if rule else task.repeat_scope
     if not scope:
         return [None]
-    variable = (rule.repeat_variable if rule else None) or "num_floors"
+    variable = rule.repeat_variable if rule else None
+    if not variable:
+        if scope.strip().upper() != "PER_FLOOR":
+            return [f"{_unit_prefix(scope)}_1"]  # per-event scopes: one initial instance
+        variable = "num_floors"
     raw = get_variable(context, variable)
     count = 1 if raw is None or raw is MISSING else coerce_value(raw, "INTEGER", variable=variable)
     if rule and rule.max_repeats is not None:
@@ -740,6 +745,25 @@ def validate_definition(definition: WorkflowDefinition) -> tuple[str, ...]:
     return order
 
 
+def _store_variant_variable(
+    definition: WorkflowDefinition, ctx: dict[str, Any], variant: str | None
+) -> dict[str, Any]:
+    """Write the resolved ``variant_code`` into ``workflows.variant_variable`` when the
+    context does not set it (v3: a ``default`` route such as ROUTE_D is then visible to
+    rules like ``project.approval_route IN [...]``). Skipped when the code is not a valid
+    value of that variable."""
+    selector = definition.workflow.variant_variable
+    if variant is None or not selector:
+        return ctx
+    current = get_variable(ctx, selector)
+    if current is not MISSING and current is not None:
+        return ctx
+    try:
+        return validate_and_coerce_context(definition, set_variable(ctx, selector, variant))
+    except VariableValidationError:
+        return ctx
+
+
 def initialize_workflow(
     definition: WorkflowDefinition,
     *,
@@ -765,6 +789,7 @@ def initialize_workflow(
     ctx = validate_and_coerce_context(definition, context)
     variant = variant_code or determine_variant(definition, ctx)
     wf = definition.workflow
+    ctx = _store_variant_variable(definition, ctx, variant)
     instance = WorkflowInstanceState(
         instance_id=instance_id,
         workflow_id=wf.workflow_id,
