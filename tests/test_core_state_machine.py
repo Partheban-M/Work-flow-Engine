@@ -2154,3 +2154,144 @@ class TestV3ExceptionAndCloseActions:
         assert f.case is InstanceStatus.ACTIVE
         assert f.st("C01.08") == (DONE, "COMPLETED")
         assert f.st("C01.02") == (DONE, "CLOSE_INSTANCE:OR_CLOSE_T")
+
+
+# ======================================================================================
+# Integration review: variant stored at init, num_floors expands PER_FLOOR only
+# ======================================================================================
+
+
+def _routed_newres(**overrides: Any) -> WorkflowDefinition:
+    """NEWRES with the v3 approval routes: ROUTE_D is the ``default`` fallback and
+    C01.08 only applies to routes B/C/D (like C05.03 in the workbook)."""
+    routes = ("ROUTE_A", "ROUTE_B", "ROUTE_C", "ROUTE_D")
+    return build_newres(
+        workflow=NEWRES.workflow.model_copy(
+            update={"variant_group": "APPROVAL_ROUTE", "variant_variable": "project.approval_route"}
+        ),
+        variants=tuple(
+            VariantSpec(
+                **NR,
+                variant_group="APPROVAL_ROUTE",
+                variant_code=code,
+                variant_name=code,
+                selection_rule=(
+                    "self_cert_eligible = true"
+                    if code == "ROUTE_A"
+                    else "default (no earlier variant matched)"
+                    if code == "ROUTE_D"
+                    else f'project.approval_route EQ "{code}"'
+                ),
+                selection_priority=i,
+            )
+            for i, code in enumerate(routes, start=1)
+        ),
+        condition_variables=(
+            *NEWRES.condition_variables,
+            ConditionVariableSpec(
+                variable_name="project.approval_route",
+                data_type="ENUM",
+                allowed_values=str(list(routes)).replace("'", '"'),
+            ),
+            ConditionVariableSpec(variable_name="self_cert_eligible", data_type="BOOLEAN"),
+        ),
+        applicability_rules=(
+            *NEWRES.applicability_rules,
+            ApplicabilityRuleSpec(
+                **NR,
+                rule_id="AR_ROUTE_BCD",
+                condition_variable="project.approval_route",
+                operator="IN",
+                condition_value='["ROUTE_B", "ROUTE_C", "ROUTE_D"]',
+                target_task_id="C01.08",
+            ),
+        ),
+        **overrides,
+    )
+
+
+class TestVariantStoredAtInit:
+    def test_default_route_is_stored_in_variant_variable(self) -> None:
+        f = Flow(_routed_newres(), nr_context())
+        assert f.r.instance_state.variant_code == "ROUTE_D"
+        assert f.ctx["project"]["approval_route"] == "ROUTE_D"
+        assert f.st("C01.08")[0] is NS  # route-gated task applicable, not NOT_APPLICABLE
+
+    def test_selected_route_is_stored(self) -> None:
+        f = Flow(_routed_newres(), nr_context(self_cert_eligible=True))
+        assert f.r.instance_state.variant_code == "ROUTE_A"
+        assert f.ctx["project"]["approval_route"] == "ROUTE_A"
+        assert f.st("C01.08")[0] is NA
+
+    def test_explicit_context_value_is_kept(self) -> None:
+        f = Flow(_routed_newres(), nr_context(project={"approval_route": "ROUTE_B"}))
+        assert f.r.instance_state.variant_code == "ROUTE_B"
+        assert f.ctx["project"]["approval_route"] == "ROUTE_B"
+
+    def test_code_outside_allowed_values_not_written(self) -> None:
+        f = Flow(_routed_newres(), nr_context(), variant_code="ROUTE_C")
+        assert f.ctx["project"]["approval_route"] == "ROUTE_C"
+        # a variant code the variable cannot hold leaves the context untouched
+        d = _routed_newres()
+        d2 = build_newres(
+            workflow=d.workflow,
+            variants=(
+                *d.variants,
+                VariantSpec(
+                    **NR, variant_group="APPROVAL_ROUTE", variant_code="ROUTE_X", variant_name="X"
+                ),
+            ),
+            condition_variables=d.condition_variables,
+            applicability_rules=d.applicability_rules,
+        )
+        f2 = Flow(d2, nr_context(), variant_code="ROUTE_X")
+        assert "approval_route" not in f2.ctx.get("project", {})
+
+    def test_no_variant_variable_leaves_context_alone(self) -> None:
+        f = Flow(NEWRES, nr_context())
+        assert "project" not in f.ctx
+
+
+class TestNumFloorsExpandsPerFloorOnly:
+    EVENT_SCOPES = (
+        "PER_POUR",
+        "PER_DELIVERY",
+        "PER_TICKET",
+        "PER_NCR",
+        "PER_VISIT",
+        "PER_PAYMENT_MILESTONE",
+        "PER_OWNER",
+        "PER_HEIR",
+    )
+
+    def _build(self) -> WorkflowDefinition:
+        extra = tuple(
+            _t(NR, "P3", f"C08.{i:02d}", 10 + i, repeat_scope=scope)
+            for i, scope in enumerate(self.EVENT_SCOPES, start=1)
+        )
+        return build_newres(tasks=(*NEWRES.tasks, *extra))
+
+    @pytest.mark.parametrize("floors", [1, 3])
+    def test_only_per_floor_tasks_expand(self, floors: int) -> None:
+        f = Flow(self._build(), nr_context(num_floors=floors))
+        counts = {
+            t: sum(1 for s in f.tasks if s.task_id == t) for t in {s.task_id for s in f.tasks}
+        }
+        for task_id in FLOOR_TASKS:
+            assert counts[task_id] == floors
+        for i, _scope in enumerate(self.EVENT_SCOPES, start=1):
+            assert counts[f"C08.{i:02d}"] == 1
+
+    def test_event_scope_keeps_unit_key(self) -> None:
+        f = Flow(self._build(), nr_context(num_floors=3))
+        keys = {s.task_id: s.instance_key for s in f.tasks if s.task_id.startswith("C08.")}
+        assert keys["C08.01"] == "pour_1"
+        assert keys["C08.06"] == "payment_milestone_1"
+
+    def test_repeat_rule_without_variable_on_event_scope(self) -> None:
+        rule = RepeatRuleSpec(
+            **NR, task_id="C08.01", repeat_scope="PER_POUR", instance_key="pour_id"
+        )
+        d = build_newres(tasks=self._build().tasks, repeat_rules=(rule,))
+        f = Flow(d, nr_context(num_floors=4))
+        assert sum(1 for s in f.tasks if s.task_id == "C08.01") == 1
