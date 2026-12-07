@@ -1166,11 +1166,41 @@ class TestExceptions:
         flow.do("RESOLVE_EXCEPTION", "C01.03")
         assert flow.st("C01.03") == (IP, "RESUMED")
 
-    def test_resolve_without_task_states_keeps_old_signature(self, flow: Flow) -> None:
+    def test_resolve_not_offered_when_the_handler_cannot_be_inspected(self, flow: Flow) -> None:
+        """Fail closed (owner decision, replaces the earlier "keeps old signature" test):
+        without the case's task list, or with a list that does not hold the handler task,
+        RESOLVE_EXCEPTION is not offered, because the engine might refuse it."""
         self._plan_pending(flow)
-        flow.do("FAIL", "C01.03", outcome_code="PLAN_REJECTED")
+        flow.do("FAIL", "C01.03", outcome_code="PLAN_REJECTED")  # handler C01.04
+        plan = flow.t("C01.03")
+        inst = flow.r.instance_state
+        assert TaskAction.RESOLVE_EXCEPTION not in allowed_actions(flow.d, inst, plan)
+        assert TaskAction.RESOLVE_EXCEPTION not in allowed_actions(flow.d, inst, plan, [])
+        assert TaskAction.RESOLVE_EXCEPTION not in allowed_actions(flow.d, inst, plan, [plan])
+        without_handler = [t for t in flow.tasks if t.task_id != "C01.04"]
+        assert TaskAction.RESOLVE_EXCEPTION not in allowed_actions(
+            flow.d, inst, plan, without_handler
+        )
+        # even a finished handler does not help when the list given does not show it
+        handler_done = [
+            t.model_copy(update={"status": TaskStatus.COMPLETED, "status_reason": "COMPLETED"})
+            if t.task_id == "C01.04"
+            else t
+            for t in flow.tasks
+        ]
+        assert TaskAction.RESOLVE_EXCEPTION in allowed_actions(flow.d, inst, plan, handler_done)
+        assert TaskAction.RESOLVE_EXCEPTION not in allowed_actions(
+            flow.d, inst, plan, [t for t in handler_done if t.task_id != "C01.04"]
+        )
+
+    def test_resolve_offered_without_a_list_when_there_is_no_handler(self, flow: Flow) -> None:
+        """An exception that names no handler task has nothing to inspect: offered."""
+        self._plan_pending(flow)
+        flow.do("FAIL", "C01.03", outcome_code="MISSING_DOCS")
         plan = flow.t("C01.03")
         assert TaskAction.RESOLVE_EXCEPTION in allowed_actions(flow.d, flow.r.instance_state, plan)
+        flow.do("RESOLVE_EXCEPTION", "C01.03")
+        assert flow.st("C01.03") == (IP, "RESUMED")
 
     def test_ex_f_handler_reused_creates_new_version(self, flow: Flow) -> None:
         self._plan_pending(flow)
@@ -1616,7 +1646,9 @@ class TestHelpers:
         flow.do("SUBMIT_FOR_APPROVAL", "C01.03")
         assert self._actions(flow, "C01.03") == (A.COMPLETE, A.FAIL)
         flow.do("FAIL", "C01.03", outcome_code="PLAN_REJECTED")
-        assert self._actions(flow, "C01.03") == (A.RESOLVE_EXCEPTION,)
+        # handler C01.04 is open: not offered with the list, nor (fail closed) without it
+        assert self._actions(flow, "C01.03") == ()
+        assert allowed_actions(flow.d, flow.r.instance_state, flow.t("C01.03"), flow.tasks) == ()
         flow.do("CANCEL")
         assert self._actions(flow, "C01.04") == ()
 

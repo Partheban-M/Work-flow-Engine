@@ -783,7 +783,8 @@ class TestAllowedActions:
             ("C01.03", PA, "AWAITING_APPROVAL", [A.COMPLETE, A.FAIL]),
             ("C01.06", PA, "AWAITING_APPROVAL", [A.COMPLETE]),
             # BLOCKED / REMEDIATING: RESOLVE_EXCEPTION
-            ("C01.03", RM, "EXCEPTION:PLAN_REJECTED", [A.RESOLVE_EXCEPTION]),
+            # handler C01.04 is not in the list given: fail closed, nothing offered
+            ("C01.03", RM, "EXCEPTION:PLAN_REJECTED", []),
             ("C09.01", BL, "BLOCKED:RAIN", [A.RESOLVE_EXCEPTION]),
             (
                 "C01.01",

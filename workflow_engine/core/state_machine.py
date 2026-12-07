@@ -1814,6 +1814,25 @@ def _unfinished_handler(s: _Session, state: TaskInstanceState) -> str | None:
     return None
 
 
+def _resolve_can_be_offered(
+    definition: WorkflowDefinition,
+    instance_state: WorkflowInstanceState,
+    state: TaskInstanceState,
+    task_states: Sequence[TaskInstanceState] | None,
+) -> bool:
+    """Whether a UI may offer RESOLVE_EXCEPTION for ``state``: only when
+    :func:`_do_resolve` would accept it. Fails closed: a handler task that cannot be
+    seen (no task list, or a list without it) counts as unfinished."""
+    known = (state,) if task_states is None else task_states
+    s = _Session(definition, instance_state, known, instance_state.updated_at, str)
+    handler_id = _pending_handler_id(s, state)
+    if not handler_id or handler_id == state.task_id:
+        return True  # nothing to wait for: the same answer _unfinished_handler gives
+    if task_states is None or not s.instances_of(handler_id):
+        return False
+    return _unfinished_handler(s, state) is None
+
+
 def _do_resolve(s: _Session, state: TaskInstanceState, request: ActionRequest) -> None:
     _require_status(state, request, (TaskStatus.REMEDIATING, TaskStatus.BLOCKED))
     note = request.note or "EXCEPTION_RESOLVED"
@@ -1962,9 +1981,11 @@ def allowed_actions(
     :func:`apply_action`, e.g. hard-stop gates and waiver approvals).
 
     Pass the case's full ``task_states`` (as :func:`project_todo_list` does) so that
-    RESOLVE_EXCEPTION is only offered once the exception's handler task is finished (or
-    when there is no handler). Without it the handler cannot be inspected and
-    RESOLVE_EXCEPTION is offered for every REMEDIATING / BLOCKED task, as before.
+    RESOLVE_EXCEPTION is offered once the exception's handler task is finished (or when
+    there is no handler). It is never offered on a guess: without ``task_states``, or with
+    a list that does not hold the handler task, the handler cannot be inspected and
+    RESOLVE_EXCEPTION is left out. An exception with no separate handler task needs no
+    list and is offered either way.
     """
     if instance_state.current_status is not InstanceStatus.ACTIVE:
         return ()
@@ -1999,10 +2020,7 @@ def allowed_actions(
             if has_exceptions:
                 out.append(TaskAction.FAIL)
         case TaskStatus.REMEDIATING | TaskStatus.BLOCKED:
-            if task_states is None or not _unfinished_handler(
-                _Session(definition, instance_state, task_states, instance_state.updated_at, str),
-                task_state,
-            ):
+            if _resolve_can_be_offered(definition, instance_state, task_state, task_states):
                 out.append(TaskAction.RESOLVE_EXCEPTION)
     locked = task_state.status is TaskStatus.NOT_STARTED and task_state.status_reason != READY
     if task_state.status in (TaskStatus.NOT_STARTED, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED):
