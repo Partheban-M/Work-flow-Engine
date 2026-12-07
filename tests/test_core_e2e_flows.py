@@ -56,7 +56,6 @@ from workflow_engine.core import (
     RepeatRuleSpec,
     RoleSpec,
     StatusHistoryEvent,
-    TaskAction,
     TaskChecklistSpec,
     TaskDependencySpec,
     TaskDocumentSpec,
@@ -684,10 +683,8 @@ class TestNewResidentialRouteB:
         assert j.st("NR_T011") == (RM, "EXCEPTION:PLAN_REJECTED")
         assert j.bucket(TodoGroup.ACTIONABLE_NOW) == ["NR_T012"]
         plan_card = j.todo().blocked_or_remediating[0]
-        assert (plan_card.task_id, list(plan_card.allowed_actions)) == (
-            "NR_T011",
-            [TaskAction.RESOLVE_EXCEPTION],
-        )
+        # handler NR_T012 is still open, so RESOLVE_EXCEPTION is not offered (it would fail)
+        assert (plan_card.task_id, list(plan_card.allowed_actions)) == ("NR_T011", [])
         with pytest.raises(InvalidTransitionError, match="Handler task NR_T012"):
             j.do("RESOLVE_EXCEPTION", "NR_T011")
         j.spend("NR_T012", "18500.25", "ARCHITECT_REVISION")

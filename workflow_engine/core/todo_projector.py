@@ -195,7 +195,7 @@ def project_todo_item(
         is_overdue=is_overdue,
         days_remaining=days_remaining,
         blocking_task_ids=blocking,
-        allowed_actions=allowed_actions(definition, instance_state, state),
+        allowed_actions=allowed_actions(definition, instance_state, state, task_states),
         checklist_items=tuple(
             ChecklistItem(
                 checklist_item_id=c.checklist_item_id,
