@@ -20,3 +20,6 @@ venv/
 .env
 .vscode/
 .idea/
+
+# Local SQLite database created by the API (INIHOME_DB_URL default)
+*.db

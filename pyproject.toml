@@ -53,6 +53,7 @@ markers = [
     "core: pure in-memory core engine tests (Developer 1)",
     "db: persistence layer tests (Developer 2)",
     "api: REST API tests (Developer 2)",
+    "loader: workbook loader tests (Developer 2)",
 ]
 
 [tool.ruff]
