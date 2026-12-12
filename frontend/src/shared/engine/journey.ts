@@ -112,7 +112,8 @@ export function todayTodos(project: Project, now: string): Task[] {
   const dueBy = (iso: string | null): boolean => !!iso && new Date(iso) <= end
   const rank = (x: Task): number => (x.when.due && new Date(x.when.due) < new Date(now) ? 0 : x.state === 'in_progress' ? 1 : 2)
   return project.tasks
-    .filter((x) => OPEN.has(x.state) && (x.state === 'in_progress' || today(x.when.start) || dueBy(x.when.due)))
+    .filter((x) => OPEN.has(x.state) && !(x.kind === 'payment' && x.state === 'awaiting_review'))
+    .filter((x) => x.state === 'in_progress' || today(x.when.start) || dueBy(x.when.due))
     .sort((a, b) => rank(a) - rank(b) || (a.when.start ?? a.when.due ?? '9').localeCompare(b.when.start ?? b.when.due ?? '9'))
 }
 
@@ -209,7 +210,8 @@ export function monthlySummaries(data: WorkflowData, project: Project): MonthSum
   const finished = primary.map((x) => ({ task: x, at: doneAt(x) })).filter((x): x is { task: Task; at: string } => !!x.at)
   for (const x of finished) months.add(monthKey(x.at))
   for (const p of project.site_photos) months.add(monthKey(p.at))
-  for (const d of project.documents) months.add(monthKey(d.at))
+  const papers = project.documents.filter((d) => d.at)
+  for (const d of papers) months.add(monthKey(d.at))
   return [...months]
     .sort()
     .reverse()
@@ -225,7 +227,7 @@ export function monthlySummaries(data: WorkflowData, project: Project): MonthSum
         steps_done: finished.filter((x) => inMonth(x.at)).map((x) => ({ task_id: x.task.id, title: x.task.title })),
         stages_done: stages.filter((s) => s.finished && inMonth(s.finished)).map((s) => ({ id: s.id, title: s.title })),
         photos: project.site_photos.filter((p) => inMonth(p.at)).sort(newestFirst),
-        documents: project.documents.filter((d) => inMonth(d.at)),
+        documents: papers.filter((d) => inMonth(d.at)),
         percent: primary.length === 0 ? 0 : Math.round((doneByEnd / primary.length) * 100)
       }
     })

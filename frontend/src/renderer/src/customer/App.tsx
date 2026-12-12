@@ -15,6 +15,7 @@ import { Me } from './Me'
 import { TaskSheet } from './TaskSheet'
 import { CriticalPopups } from './Popups'
 import { BookingSheet, ChangeSheet } from './Sheets'
+import { PapersSheet, PaymentFlowSheet, PaymentsSheet } from './Money'
 
 export type Tab = 'home' | 'roadmap' | 'vendors' | 'me'
 
@@ -31,7 +32,13 @@ export interface Nav {
   openTask(taskId: string): void
   book(start?: BookingStart): void
   askChange(): void
+  /** open the 3-step flow to log this payment */
+  pay(paymentId: string): void
+  /** open a page from the More tab */
+  more(page: MorePage): void
 }
+
+export type MorePage = 'payments' | 'papers'
 
 const SIZE_KEY = 'inihome.textsize'
 export const TEXT_SIZES = ['1', '1.12', '1.25'] as const
@@ -57,6 +64,8 @@ export function App(): ReactNode {
   const [taskId, setTaskId] = useState<string | null>(null)
   const [booking, setBooking] = useState<BookingStart | null>(null)
   const [changing, setChanging] = useState(false)
+  const [paying, setPaying] = useState<string | null>(null)
+  const [morePage, setMorePage] = useState<MorePage | null>(null)
 
   if (loadError) return (<><LoadProblem error={loadError} /><Toasts /></>)
   if (!data) return <div className="page center-page small">{t('common.loading')}</div>
@@ -100,7 +109,12 @@ export function App(): ReactNode {
     },
     openTask: setTaskId,
     book: (start) => setBooking(start ?? {}),
-    askChange: () => setChanging(true)
+    askChange: () => setChanging(true),
+    pay: (id) => {
+      setTaskId(null)
+      setPaying(id)
+    },
+    more: setMorePage
   }
   const todoCount =
     todosFor(data, project, viewer).mine.length + (FEATURES.voice ? draftsFor(project, viewer).length : 0) + (viewer.member ? 0 : project.appointments.filter((a) => a.state === 'proposed').length)
@@ -111,6 +125,7 @@ export function App(): ReactNode {
     { id: 'me', label: t('customer.tabs.me'), icon: 'person' }
   ]
   const task = taskId ? project.tasks.find((x) => x.id === taskId) : undefined
+  const payment = paying ? project.payments.find((x) => x.id === paying) : undefined
 
   return (
     <div className="app">
@@ -119,13 +134,16 @@ export function App(): ReactNode {
         {tab === 'home' && <Home viewer={viewer} project={project} nav={nav} />}
         {tab === 'roadmap' && <Roadmap project={project} viewer={viewer} nav={nav} trackId={trackId} onTrack={setTrackId} />}
         {tab === 'vendors' && <Vendors project={project} nav={nav} />}
-        {tab === 'me' && <Me viewer={viewer} onSwitch={() => pick(null, null)} textSize={textSize} onTextSize={setTextSize} />}
+        {tab === 'me' && <Me viewer={viewer} project={project} nav={nav} onSwitch={() => pick(null, null)} textSize={textSize} onTextSize={setTextSize} />}
       </main>
       <Tabbar tabs={tabs} current={tab} onChange={(id) => setTab(id as Tab)} />
       {task && <TaskSheet project={project} task={task} viewer={viewer} language={language} nav={nav} onClose={() => setTaskId(null)} />}
       {booking && <BookingSheet project={project} viewer={viewer} language={language} start={booking} onClose={() => setBooking(null)} />}
       {changing && <ChangeSheet project={project} viewer={viewer} language={language} onClose={() => setChanging(false)} />}
-      {!task && !booking && !changing && <CriticalPopups notifications={unread(data, 'customer', viewer.id, 'critical')} nav={nav} />}
+      {morePage === 'payments' && !payment && <PaymentsSheet project={project} onPay={nav.pay} onClose={() => setMorePage(null)} />}
+      {morePage === 'papers' && <PapersSheet project={project} viewer={viewer} onClose={() => setMorePage(null)} />}
+      {payment && <PaymentFlowSheet project={project} payment={payment} viewer={viewer} onClose={() => setPaying(null)} />}
+      {!task && !booking && !changing && !payment && !morePage && <CriticalPopups notifications={unread(data, 'customer', viewer.id, 'critical')} nav={nav} />}
       <Toasts />
     </div>
   )

@@ -1,5 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import type { Preferences } from '@shared/types'
+import type { Preferences, Project } from '@shared/types'
+import { paymentGroups } from '@shared/engine/money'
+import type { Nav } from './App'
 import { t } from '@shared/strings'
 import type { Viewer } from '@shared/engine/selectors'
 import { useStore } from '../store'
@@ -12,7 +14,7 @@ import { AddPerson } from './Family'
 
 const EMPTY: Preferences = { style: '', materials: [], priorities: [], contact_medium: 'whatsapp', language: 'en' }
 
-export function Me({ viewer, onSwitch, textSize, onTextSize }: { viewer: Viewer; onSwitch: () => void; textSize: string; onTextSize: (size: string) => void }): ReactNode {
+export function Me({ viewer, project, nav, onSwitch, textSize, onTextSize }: { viewer: Viewer; project: Project; nav: Nav; onSwitch: () => void; textSize: string; onTextSize: (size: string) => void }): ReactNode {
   const { data, dispatch } = useStore()
   const customer = viewer.customer
   const saved = data?.preferences[customer.id] ?? EMPTY
@@ -22,6 +24,7 @@ export function Me({ viewer, onSwitch, textSize, onTextSize }: { viewer: Viewer;
   // if the file changes elsewhere, show the newest saved values
   useEffect(() => setPrefs(JSON.parse(savedJson)), [savedJson])
   const dirty = JSON.stringify(prefs) !== savedJson
+  const groups = paymentGroups(project)
 
   return (
     <div className="page">
@@ -33,6 +36,25 @@ export function Me({ viewer, onSwitch, textSize, onTextSize }: { viewer: Viewer;
         </div>
         <button className="btn quiet sm" onClick={onSwitch}>{t('common.switch_person')}</button>
       </header>
+
+      <div className="list">
+        <button className="item" onClick={() => nav.more('payments')}>
+          <span className="art turmeric" style={{ width: 40, height: 40 }}><Icon name="payment" size={22} /></span>
+          <span className="grow stack tight" style={{ gap: 2 }}>
+            <span className="item-title">{t('customer.money.title')}</span>
+            <span className="small">{t('customer.money.open_hint', { n: groups.toPay.length, waiting: groups.waiting.length })}</span>
+          </span>
+          <Icon name="next" size={18} />
+        </button>
+        <button className="item" onClick={() => nav.more('papers')}>
+          <span className="art violet" style={{ width: 40, height: 40 }}><Icon name="document" size={22} /></span>
+          <span className="grow stack tight" style={{ gap: 2 }}>
+            <span className="item-title">{t('customer.papers.title')}</span>
+            <span className="small">{t('customer.papers.open_hint', { n: project.documents.length, pending: project.documents.filter((d) => d.status === 'pending_upload').length })}</span>
+          </span>
+          <Icon name="next" size={18} />
+        </button>
+      </div>
 
       <div className="card stack">
         <div className="row">

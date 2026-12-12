@@ -123,7 +123,27 @@
             "depends_on": [
               "req_budget"
             ],
-            "due_in_days": 5
+            "due_in_days": 5,
+            "required_documents": [
+              {
+                "title": {
+                  "en": "Patta"
+                },
+                "category": "upload"
+              },
+              {
+                "title": {
+                  "en": "Chitta"
+                },
+                "category": "upload"
+              },
+              {
+                "title": {
+                  "en": "Encumbrance certificate"
+                },
+                "category": "certificate"
+              }
+            ]
           },
           {
             "id": "pap_application",
@@ -148,7 +168,15 @@
             "depends_on": [
               "pap_application"
             ],
-            "due_in_days": 7
+            "due_in_days": 7,
+            "required_documents": [
+              {
+                "title": {
+                  "en": "Building plan approval"
+                },
+                "category": "approval"
+              }
+            ]
           }
         ],
         "track": "construction"
@@ -182,7 +210,15 @@
               "agr_estimate",
               "pap_approval"
             ],
-            "due_in_days": 3
+            "due_in_days": 3,
+            "required_documents": [
+              {
+                "title": {
+                  "en": "Signed construction agreement"
+                },
+                "category": "approval"
+              }
+            ]
           },
           {
             "id": "agr_advance",
@@ -194,7 +230,11 @@
             "depends_on": [
               "agr_sign"
             ],
-            "due_in_days": 3
+            "due_in_days": 3,
+            "payment": {
+              "amount": 500000,
+              "payee_role": "coordinator"
+            }
           }
         ],
         "track": "construction"
@@ -223,6 +263,14 @@
               {
                 "en": "Mark the house outline with lime"
               }
+            ],
+            "required_documents": [
+              {
+                "title": {
+                  "en": "Soil test report"
+                },
+                "category": "report"
+              }
             ]
           },
           {
@@ -246,7 +294,11 @@
               {
                 "en": "Keep the receipt"
               }
-            ]
+            ],
+            "payment": {
+              "amount": 300000,
+              "payee_role": "labour"
+            }
           },
           {
             "id": "fnd_materials",
@@ -337,6 +389,14 @@
               },
               {
                 "en": "Concrete curing checked"
+              }
+            ],
+            "required_documents": [
+              {
+                "title": {
+                  "en": "Foundation inspection certificate"
+                },
+                "category": "certificate"
               }
             ]
           }
@@ -475,6 +535,14 @@
               {
                 "en": "Site left clean and safe"
               }
+            ],
+            "required_documents": [
+              {
+                "title": {
+                  "en": "Structure inspection certificate"
+                },
+                "category": "certificate"
+              }
             ]
           },
           {
@@ -487,7 +555,11 @@
             "depends_on": [
               "str_inspection"
             ],
-            "due_in_days": 3
+            "due_in_days": 3,
+            "payment": {
+              "amount": 400000,
+              "payee_role": "labour"
+            }
           }
         ],
         "track": "construction"
@@ -704,6 +776,14 @@
               {
                 "en": "Site left clean and safe"
               }
+            ],
+            "required_documents": [
+              {
+                "title": {
+                  "en": "Finishes inspection certificate"
+                },
+                "category": "certificate"
+              }
             ]
           }
         ],
@@ -747,7 +827,11 @@
             "depends_on": [
               "hnd_walkthrough"
             ],
-            "due_in_days": 3
+            "due_in_days": 3,
+            "payment": {
+              "amount": 250000,
+              "payee_role": "coordinator"
+            }
           },
           {
             "id": "hnd_confirm",
@@ -759,7 +843,21 @@
             "depends_on": [
               "hnd_payment"
             ],
-            "due_in_days": 2
+            "due_in_days": 2,
+            "required_documents": [
+              {
+                "title": {
+                  "en": "Completion certificate"
+                },
+                "category": "certificate"
+              },
+              {
+                "title": {
+                  "en": "Handover report"
+                },
+                "category": "report"
+              }
+            ]
           }
         ],
         "track": "construction"
@@ -781,7 +879,21 @@
             "depends_on": [
               "req_budget"
             ],
-            "due_in_days": 5
+            "due_in_days": 5,
+            "required_documents": [
+              {
+                "title": {
+                  "en": "Income proof"
+                },
+                "category": "upload"
+              },
+              {
+                "title": {
+                  "en": "Bank statements (6 months)"
+                },
+                "category": "upload"
+              }
+            ]
           },
           {
             "id": "loan_apply",
@@ -805,7 +917,15 @@
             "depends_on": [
               "loan_apply"
             ],
-            "due_in_days": 7
+            "due_in_days": 7,
+            "required_documents": [
+              {
+                "title": {
+                  "en": "Loan sanction letter"
+                },
+                "category": "approval"
+              }
+            ]
           }
         ]
       },

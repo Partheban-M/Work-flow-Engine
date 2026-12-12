@@ -3,7 +3,8 @@
 import type {
   Action,
   Customer,
-  DocumentCategory,
+  Payment,
+  ProjectDocument,
   Decision,
   Journey,
   OnboardPartnerInput,
@@ -14,7 +15,7 @@ import type {
   Task,
   WorkflowData
 } from '../types'
-import { MEDIA, ROLES } from '../types'
+import { DOCUMENT_CATEGORIES, MEDIA, PAYMENT_MODES, ROLES } from '../types'
 import { lt, t } from '../strings'
 import { advance } from './advance'
 import {
@@ -68,7 +69,7 @@ export function newTask(step: Journey['stages'][number]['steps'][number], stageI
 }
 
 export function createProject(customer: Customer, journey: Journey, siteAddress: string, now: string): Project {
-  return {
+  const project: Project = {
     id: newId('prj'),
     customer_id: customer.id,
     journey_id: journey.id,
@@ -90,11 +91,63 @@ export function createProject(customer: Customer, journey: Journey, siteAddress:
     drafts: [],
     documents: [],
     site_photos: [],
+    payments: [],
     created_at: now
+  }
+  for (const stage of journey.stages) {
+    for (const step of stage.steps) {
+      const task = project.tasks.find((x) => x.step_id === step.id)!
+      if (step.kind === 'payment') project.payments.push(newPayment(stage.id, task.id, step.title, step.payment?.amount ?? null, step.payment?.payee_role ?? 'coordinator'))
+      for (const paper of step.required_documents ?? []) project.documents.push(pendingPaper(stage.id, step.id, lt(paper.title), paper.category))
+    }
+  }
+  return project
+}
+
+export function newPayment(stageId: string, taskId: string | null, title: Payment['title'], amount: number | null, payeeRole: Payment['payee_role']): Payment {
+  return {
+    id: newId('pay'),
+    task_id: taskId,
+    stage_id: stageId,
+    title,
+    amount,
+    amount_label: 'sample',
+    due: null,
+    payee_id: null,
+    payee_role: payeeRole,
+    mode: null,
+    reference: '',
+    note: '',
+    proof_path: null,
+    proof_name: '',
+    status: 'pending',
+    submitted_by: null,
+    submitted_at: null,
+    confirmed_by: null,
+    confirmed_at: null,
+    history: []
   }
 }
 
-const DOCUMENT_CATEGORIES: DocumentCategory[] = ['stage', 'approval', 'certificate', 'report']
+/** A paper the stage asks for, waiting to be uploaded. */
+export function pendingPaper(stageId: string, stepId: string | null, title: string, category: ProjectDocument['category']): ProjectDocument {
+  return { id: newId('doc'), stage_id: stageId, step_id: stepId, title, category, path: '', file_name: '', status: 'pending_upload', required: true, by: '', at: '', history: [] }
+}
+
+/** Who receives a payment: the partner working that stage in the payee's role, else anyone in that role on the project, else the first one. */
+function payeeFor(data: WorkflowData, project: Project, payment: Payment): string | null {
+  if (payment.payee_id) return payment.payee_id
+  const role = payment.payee_role
+  const onStage = project.tasks.find((x) => x.stage_id === payment.stage_id && x.actor_role === role && x.who.assignee_id)
+  if (onStage) return onStage.who.assignee_id
+  const onProject = [...project.tasks].reverse().find((x) => x.actor_role === role && x.who.assignee_id)
+  if (onProject) return onProject.who.assignee_id
+  return data.partners.find((p) => p.role === role && p.onboarded)?.id ?? null
+}
+
+function rupees(amount: number | null): string {
+  return amount === null ? t('engine.amount_unknown') : `Rs ${amount.toLocaleString('en-IN')} (${t('engine.sample')})`
+}
 
 /** A file the app copied into data/attachments. Nothing outside that folder is accepted. */
 function attachmentPath(value: unknown): string {
@@ -766,14 +819,122 @@ function run(data: WorkflowData, action: Action, now: string): ActionOutcome {
       const where = stageAndStep(data, project, action.stage_id, action.step_id)
       const path = attachmentPath(action.path)
       const fileName = text(action.file_name) || path.slice('attachments/'.length)
-      const title = text(action.title) || fileName
-      const category = action.category && DOCUMENT_CATEGORIES.includes(action.category) ? action.category : 'stage'
-      const id = newId('doc')
-      project.documents.push({ id, ...where, title, category, path, file_name: fileName, status: 'uploaded', by, at: now })
+      let doc: ProjectDocument
+      if (action.document_id) {
+        // fills a paper the stage asked for (or one sent back to be uploaded again)
+        const found = project.documents.find((d) => d.id === action.document_id)
+        if (!found) throw new EngineError('not_found')
+        if (found.status !== 'pending_upload' && found.status !== 'rejected') throw new EngineError('paper_has_file')
+        Object.assign(found, { path, file_name: fileName, title: text(action.title) || found.title, status: 'uploaded', by, at: now })
+        doc = found
+      } else {
+        const category = action.category && DOCUMENT_CATEGORIES.includes(action.category) ? action.category : 'upload'
+        doc = { id: newId('doc'), ...where, title: text(action.title) || fileName, category, path, file_name: fileName, status: 'uploaded', required: false, by, at: now, history: [] }
+        project.documents.push(doc)
+      }
+      doc.history.push({ at: now, by, status: 'uploaded' })
+      const id = doc.id
+      const title = doc.title
+      if (by === project.customer_id || !data.partners.some((p) => p.id === by)) {
+        notifyCoordinators(data, 'info', 'document_added', t('engine.document_added', { name: partnerName(data, by), title }), { project_id: project.id }, now)
+      }
       if (by !== project.customer_id) {
         notify(data, { kind: 'customer', id: project.customer_id }, 'info', 'document_added', t('engine.document_added', { name: partnerName(data, by), title }), { project_id: project.id }, now)
       }
       return { created_id: id }
+    }
+
+    case 'document.review': {
+      const project = findProject(data, action.project_id)
+      const reviewer = data.partners.find((p) => p.id === action.by)
+      if (!reviewer || !['coordinator', 'architect', 'quality_checker'].includes(reviewer.role)) throw new EngineError('review_not_allowed')
+      const doc = project.documents.find((d) => d.id === action.document_id)
+      if (!doc) throw new EngineError('not_found')
+      if (doc.status === 'pending_upload') throw new EngineError('paper_not_uploaded')
+      if (!['under_review', 'approved', 'rejected'].includes(action.status)) throw new EngineError('bad_state', { state: String(action.status) })
+      const note = text(action.note)
+      if (action.status === 'rejected' && !note) throw new EngineError('reason_required')
+      doc.status = action.status
+      doc.history.push({ at: now, by: reviewer.id, status: action.status, ...(note ? { note } : {}) })
+      if (action.status !== 'under_review') {
+        notify(
+          data,
+          { kind: 'customer', id: project.customer_id },
+          action.status === 'rejected' ? 'critical' : 'info',
+          `document_${action.status}`,
+          t(`engine.document_${action.status}`, { title: doc.title, name: reviewer.name, note }),
+          { project_id: project.id },
+          now
+        )
+      }
+      return {}
+    }
+
+    case 'payment.submit': {
+      const project = findProject(data, action.project_id)
+      const by = text(action.by)
+      const customer = data.customers.find((c) => c.id === project.customer_id)
+      if (by !== project.customer_id && !customer?.family.some((m) => m.id === by)) throw new EngineError('not_your_task')
+      const payment = project.payments.find((x) => x.id === action.payment_id)
+      if (!payment) throw new EngineError('not_found')
+      if (payment.status !== 'pending') throw new EngineError('payment_closed')
+      const task = payment.task_id ? findTask(project, payment.task_id) : undefined
+      if (task && task.state !== 'ready') throw new EngineError('payment_not_due')
+      if (!PAYMENT_MODES.includes(action.mode)) throw new EngineError('mode_required')
+      const reference = text(action.reference)
+      const note = text(action.note)
+      const proof = action.proof_path ? attachmentPath(action.proof_path) : ''
+      if (action.mode === 'cheque' && !reference) throw new EngineError('cheque_number_required')
+      if (action.mode !== 'cash' && !proof) throw new EngineError('payment_proof_required')
+      const status = action.mode === 'cash' ? 'awaiting_vendor_confirmation' : 'proof_uploaded'
+      Object.assign(payment, {
+        mode: action.mode,
+        reference,
+        note,
+        proof_path: proof || null,
+        proof_name: proof ? text(action.proof_name) || proof.slice('attachments/'.length) : '',
+        status,
+        payee_id: payeeFor(data, project, payment),
+        submitted_by: by,
+        submitted_at: now
+      })
+      payment.history.push({ at: now, by, status, ...(note ? { note } : {}) })
+      if (task) setState(task, 'awaiting_review', by, now, { note: t('engine.payment_logged_note', { mode: t(`engine.mode.${action.mode}`) }) })
+      const vars = { customer: partnerName(data, project.customer_id), title: lt(payment.title), amount: rupees(payment.amount), mode: t(`engine.mode.${action.mode}`) }
+      const ref = { project_id: project.id, ...(task ? { task_id: task.id } : {}) }
+      if (payment.payee_id) notify(data, { kind: 'partner', id: payment.payee_id }, 'critical', 'payment_to_confirm', t(action.mode === 'cash' ? 'engine.cash_to_confirm' : 'engine.payment_to_confirm', vars), ref, now)
+      if (!data.partners.some((p) => p.id === payment.payee_id && p.role === 'coordinator')) {
+        notifyCoordinators(data, 'info', 'payment_logged', t('engine.payment_logged', vars), ref, now)
+      }
+      return {}
+    }
+
+    case 'payment.confirm': {
+      const project = findProject(data, action.project_id)
+      const payment = project.payments.find((x) => x.id === action.payment_id)
+      if (!payment) throw new EngineError('not_found')
+      const partner = data.partners.find((p) => p.id === action.by)
+      if (!partner || (partner.id !== payment.payee_id && partner.role !== 'coordinator')) throw new EngineError('not_payee')
+      if (payment.status !== 'proof_uploaded' && payment.status !== 'awaiting_vendor_confirmation') throw new EngineError('payment_closed')
+      const note = text(action.note)
+      const task = payment.task_id ? findTask(project, payment.task_id) : undefined
+      const vars = { name: partner.name, title: lt(payment.title), amount: rupees(payment.amount), note }
+      const ref = { project_id: project.id, ...(task ? { task_id: task.id } : {}) }
+      if (action.received) {
+        payment.status = 'confirmed'
+        payment.confirmed_by = partner.id
+        payment.confirmed_at = now
+        payment.history.push({ at: now, by: partner.id, status: 'confirmed', ...(note ? { note } : {}) })
+        if (task && task.state === 'awaiting_review') setState(task, 'done', partner.id, now, { note: t('engine.payment_confirmed_note', { name: partner.name }) })
+        notify(data, { kind: 'customer', id: project.customer_id }, 'info', 'payment_confirmed', t('engine.payment_confirmed', vars), ref, now)
+        return {}
+      }
+      if (!note) throw new EngineError('reason_required')
+      payment.status = 'pending'
+      payment.history.push({ at: now, by: partner.id, status: 'pending', note })
+      if (task && task.state === 'awaiting_review') setState(task, 'ready', partner.id, now, { note })
+      notify(data, { kind: 'customer', id: project.customer_id }, 'critical', 'payment_not_received', t('engine.payment_not_received', vars), ref, now)
+      return {}
     }
 
     case 'photo.add': {

@@ -7,6 +7,7 @@ import { port } from '../port'
 import { Empty, Field, Photo, Sheet } from '@ui/kit'
 import { Icon } from '@ui/icons'
 import { UpdatesSheet } from '@ui/Updates'
+import { Checks } from './Checks'
 import { dayDiff, dayInline, dayName, slotLabel, timeRange } from '@ui/format'
 
 type Open = { kind: 'decline' | 'finish' | 'inspect'; ref: TaskRef } | null
@@ -113,6 +114,8 @@ export function Today({ partner }: { partner: Partner }): ReactNode {
           {news > 0 && <span className="badge">{news}</span>}
         </button>
       </header>
+
+      <Checks partner={partner} />
 
       {asked.length > 0 && (
         <section>

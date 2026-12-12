@@ -1,6 +1,6 @@
 // Shape of data/workflow_data.json. Pure types: no Electron, no DOM.
 
-export const FILE_VERSION = 3
+export const FILE_VERSION = 4
 
 export type Role = 'vendor' | 'architect' | 'labour' | 'quality_checker' | 'coordinator'
 export type ActorRole = Role | 'customer'
@@ -141,6 +141,10 @@ export interface Step {
   due_in_days?: number
   /** small parts of the step that can be ticked one by one */
   subtasks?: LText[]
+  /** payment steps: sample amount and who receives the money */
+  payment?: { amount: number | null; payee_role: Role }
+  /** papers this step needs; each becomes a "pending upload" row in the project's documents */
+  required_documents?: { title: LText; category: DocumentCategory }[]
 }
 
 export interface Stage {
@@ -243,8 +247,9 @@ export interface Subtask {
   at: string | null
 }
 
-export type DocumentCategory = 'stage' | 'approval' | 'certificate' | 'report'
-export type DocumentStatus = 'uploaded' | 'approved' | 'rejected'
+export type DocumentCategory = 'upload' | 'approval' | 'certificate' | 'report'
+export const DOCUMENT_CATEGORIES: DocumentCategory[] = ['upload', 'approval', 'certificate', 'report']
+export type DocumentStatus = 'pending_upload' | 'uploaded' | 'under_review' | 'approved' | 'rejected'
 
 /** A paper kept with the project. The file is a copy inside data/attachments. */
 export interface ProjectDocument {
@@ -253,12 +258,49 @@ export interface ProjectDocument {
   step_id: string | null
   title: string
   category: DocumentCategory
-  /** path inside data/ ("attachments/...") or "sample:<picture>" for demo rows without a file */
+  /** path inside data/ ("attachments/...") or "sample:<picture>" for demo rows without a file; "" while pending upload */
   path: string
   file_name: string
   status: DocumentStatus
+  /** set when the stage asked for this paper */
+  required: boolean
+  /** who uploaded it and when; empty while pending upload */
   by: string
   at: string
+  history: { at: string; by: string; status: DocumentStatus; note?: string }[]
+}
+
+export type PaymentMode = 'upi' | 'cash' | 'cheque'
+export const PAYMENT_MODES: PaymentMode[] = ['upi', 'cash', 'cheque']
+export type PaymentStatus = 'pending' | 'proof_uploaded' | 'awaiting_vendor_confirmation' | 'confirmed'
+
+/** One payment the customer makes. The demo never moves money: the customer logs it, the receiver confirms. */
+export interface Payment {
+  id: string
+  /** the payment step it belongs to; null for a payment outside the journey steps (for example a vendor advance) */
+  task_id: string | null
+  stage_id: string
+  title: LText
+  /** demo value, labelled "sample" */
+  amount: number | null
+  amount_label: 'sample'
+  due: string | null
+  /** partner who receives the money; set when the customer submits, if not known before */
+  payee_id: string | null
+  payee_role: Role
+  mode: PaymentMode | null
+  /** UPI transaction id or cheque number */
+  reference: string
+  note: string
+  /** proof photo or file inside data/attachments, or "sample:<picture>" */
+  proof_path: string | null
+  proof_name: string
+  status: PaymentStatus
+  submitted_by: string | null
+  submitted_at: string | null
+  confirmed_by: string | null
+  confirmed_at: string | null
+  history: { at: string; by: string; status: PaymentStatus; note?: string }[]
 }
 
 /** A photo of the site. Daily and weekly views and the monthly summary are worked out from `at`. */
@@ -366,6 +408,8 @@ export interface Project {
   documents: ProjectDocument[]
   /** site photos, for the progress gallery */
   site_photos: SitePhoto[]
+  /** payments the customer logged, one per payment step plus any extra ones */
+  payments: Payment[]
   created_at: string
 }
 
@@ -540,6 +584,8 @@ export type Action =
   | {
       type: 'document.add'
       project_id: string
+      /** fill a "pending upload" paper the stage asked for */
+      document_id?: string
       stage_id: string
       step_id?: string | null
       title: string
@@ -548,6 +594,26 @@ export type Action =
       file_name: string
       by: string
     }
+  | {
+      type: 'document.review'
+      project_id: string
+      document_id: string
+      by: string
+      status: 'under_review' | 'approved' | 'rejected'
+      note?: string
+    }
+  | {
+      type: 'payment.submit'
+      project_id: string
+      payment_id: string
+      mode: PaymentMode
+      reference?: string
+      note?: string
+      proof_path?: string
+      proof_name?: string
+      by: string
+    }
+  | { type: 'payment.confirm'; project_id: string; payment_id: string; by: string; received: boolean; note?: string }
   | { type: 'photo.add'; project_id: string; stage_id: string; step_id?: string | null; path: string; caption?: string; by: string }
 
 /** What the UI gets back from dispatch(). Errors always carry a next step. */

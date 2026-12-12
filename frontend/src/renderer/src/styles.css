@@ -396,3 +396,9 @@ button.lane[aria-pressed='true'] { border-color: var(--blue); box-shadow: 0 0 0 
 .week .bar { width: 100%; max-width: 36px; height: 90px; background: var(--paper); border-radius: 6px; display: flex; align-items: flex-end; overflow: hidden; }
 .week .bar i { display: block; width: 100%; background: var(--blue); border-radius: 6px 6px 0 0; }
 ul.plain { margin: 0; padding-left: 18px; }
+
+/* ---- Payments: 3-step flow ---- */
+ol.steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; font-size: 13.5px; }
+ol.steps li { padding: 8px; border-radius: var(--r-m); background: var(--paper); color: var(--ink-3); text-align: center; }
+ol.steps li.current { background: var(--blue-soft); color: var(--blue-deep); font-weight: 650; }
+ol.steps li.done { background: var(--green-soft); color: var(--green); }

@@ -5,7 +5,7 @@ import journeysJson from '../../data/seed/journeys.json'
 import type { CatalogueItem, Customer, Journey, Partner, Project, Slot, Task, WorkflowData } from './types'
 import { FILE_VERSION } from './types'
 import { advance } from './engine/advance'
-import { createProject } from './engine/actions'
+import { createProject, newPayment, pendingPaper } from './engine/actions'
 import { addDays, atTime } from './engine/util'
 
 export const SEED_JOURNEYS = journeysJson as unknown as Journey[]
@@ -242,24 +242,66 @@ export function buildSeed(now: string = new Date().toISOString()): WorkflowData 
   photo(0, 9, 'fnd_work', 'PCC bed being laid', 'work', 'par_selvam')
   photo(0, 10, 'fnd_work', 'Footing steel tied', 'building_materials', 'cus_karthik')
 
-  const paper = (days: number, stepId: string, title: string, fileName: string, category: 'stage' | 'approval', status: 'uploaded' | 'approved', by: string): void => {
-    project.documents.push({
-      id: `doc_seed_${project.documents.length + 1}`,
-      stage_id: stageOf(stepId),
-      step_id: stepId,
-      title,
-      category,
-      path: 'sample:document',
-      file_name: fileName,
-      status,
-      by,
-      at: atTime(addDays(now, days), 12)
-    })
+  // Papers. The stages asked for these (see required_documents in journeys.json); fill in the ones done before the demo.
+  const fill = (title: string, days: number, fileName: string, by: string, status: 'uploaded' | 'under_review' | 'approved', reviewer = 'par_meena'): void => {
+    const doc = project.documents.find((d) => d.title === title)!
+    const at = atTime(addDays(now, days), 12)
+    Object.assign(doc, { path: 'sample:document', file_name: fileName, status, by, at })
+    doc.history = [{ at, by, status: 'uploaded' }]
+    if (status !== 'uploaded') doc.history.push({ at: atTime(addDays(now, days + 1), 11), by: reviewer, status })
   }
-  paper(-30, 'pap_land_docs', 'Land documents (patta and chitta)', 'land_documents.pdf', 'stage', 'uploaded', 'cus_karthik')
-  paper(-22, 'loan_docs', 'Loan application papers', 'loan_application.pdf', 'stage', 'uploaded', 'cus_karthik')
-  paper(-19, 'pap_approval', 'Building plan approval', 'plan_approval.pdf', 'approval', 'approved', 'par_arun')
-  paper(-14, 'agr_sign', 'Signed construction agreement', 'agreement_signed.pdf', 'approval', 'approved', 'par_meena')
+  fill('Patta', -31, 'patta.pdf', 'cus_karthik', 'approved')
+  fill('Chitta', -31, 'chitta.pdf', 'cus_karthik', 'approved')
+  fill('Encumbrance certificate', -30, 'encumbrance_certificate.pdf', 'cus_karthik', 'approved')
+  fill('Building plan approval', -19, 'plan_approval.pdf', 'par_arun', 'approved', 'par_arun')
+  fill('Signed construction agreement', -14, 'agreement_signed.pdf', 'par_meena', 'approved')
+  fill('Income proof', -22, 'income_proof.pdf', 'cus_karthik', 'approved')
+  fill('Bank statements (6 months)', -22, 'bank_statements.pdf', 'fam_priya', 'uploaded')
+  fill('Soil test report', -11, 'soil_test_report.pdf', 'par_selvam', 'under_review', 'par_arun')
+  const report = pendingPaper(stageOf('agr_advance'), null, 'November progress report', 'report')
+  Object.assign(report, { required: false, path: 'sample:document', file_name: 'progress_report_november.pdf', status: 'approved', by: 'par_meena', at: atTime(addDays(now, -9), 17) })
+  report.history = [{ at: report.at, by: 'par_meena', status: 'approved', note: 'Monthly report from your coordinator.' }]
+  project.documents.push(report)
+
+  // Payments. Amounts are samples. The agreement advance was paid by UPI and confirmed;
+  // site clearing labour was paid in cash and confirmed; a cash advance for foundation materials
+  // waits for the vendor to confirm. The foundation start payment is due (and late).
+  const advancePay = project.payments.find((x) => x.task_id === task('agr_advance').id)!
+  const paidAt = task('agr_advance').when.end!
+  Object.assign(advancePay, {
+    mode: 'upi', reference: 'UPI 4038 2219 7781', proof_path: 'sample:payment', proof_name: 'upi_screenshot.png', status: 'confirmed',
+    payee_id: 'par_meena', submitted_by: 'cus_karthik', submitted_at: paidAt, confirmed_by: 'par_meena', confirmed_at: addDays(paidAt, 1)
+  })
+  advancePay.history = [
+    { at: paidAt, by: 'cus_karthik', status: 'proof_uploaded' },
+    { at: addDays(paidAt, 1), by: 'par_meena', status: 'confirmed' }
+  ]
+  const clearing = newPayment(stageOf('fnd_clearing'), null, { en: 'Site clearing labour' }, 20000, 'labour')
+  Object.assign(clearing, {
+    id: 'pay_seed_clearing', mode: 'cash', note: 'Paid to Selvam at the site.', status: 'confirmed', payee_id: 'par_selvam',
+    submitted_by: 'cus_karthik', submitted_at: atTime(addDays(now, -10), 17), confirmed_by: 'par_selvam', confirmed_at: atTime(addDays(now, -10), 19),
+    history: [
+      { at: atTime(addDays(now, -10), 17), by: 'cus_karthik', status: 'awaiting_vendor_confirmation' },
+      { at: atTime(addDays(now, -10), 19), by: 'par_selvam', status: 'confirmed' }
+    ]
+  })
+  const materials = newPayment(stageOf('fnd_materials'), null, { en: 'Advance for foundation materials' }, 75000, 'vendor')
+  Object.assign(materials, {
+    id: 'pay_seed_materials', mode: 'cash', note: 'Handed over at the shop.', status: 'awaiting_vendor_confirmation', payee_id: 'par_murugan',
+    submitted_by: 'cus_karthik', submitted_at: atTime(addDays(now, -1), 16),
+    history: [{ at: atTime(addDays(now, -1), 16), by: 'cus_karthik', status: 'awaiting_vendor_confirmation', note: 'Handed over at the shop.' }]
+  })
+  project.payments.push(clearing, materials)
+  data.notifications.push({
+    id: 'ntf_seed_cash',
+    to: { kind: 'partner', id: 'par_murugan' },
+    severity: 'critical',
+    type: 'payment_to_confirm',
+    message: 'Karthik Subramanian says they paid you Rs 75,000 (sample) in cash for Advance for foundation materials. Confirm that you received it.',
+    ref: { project_id: project.id },
+    read: false,
+    at: atTime(addDays(now, -1), 16)
+  })
 
   // Let the engine open everything that is now unlocked.
   advance(data, now)

@@ -303,6 +303,8 @@ export function actionAlerts(project: Project, now: string): ActionAlert[] {
   }
   for (const x of project.tasks) {
     if (!OPEN_STATES.has(x.state) || !x.when.due || new Date(x.when.due) >= new Date(now)) continue
+    // a payment the customer logged is waiting for the receiver, not late
+    if (x.kind === 'payment' && x.state === 'awaiting_review') continue
     add({ id: `late_${x.id}`, kind: 'delay', task_id: x.id, title: title(x), due: x.when.due, critical: true })
   }
   for (const x of project.tasks) {

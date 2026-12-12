@@ -1,7 +1,7 @@
 // My Journey: current stage, today's to-dos with subtasks, stage timeline and
 // stage sheet (papers and photos), progress tracking and the progress gallery.
 import { useState, type ReactNode } from 'react'
-import type { Project, ProjectDocument, SitePhoto, Task } from '@shared/types'
+import type { Project, SitePhoto, Task } from '@shared/types'
 import { lt, t } from '@shared/strings'
 import { homeSummary, journeyFor, partnerById, type Viewer } from '@shared/engine/selectors'
 import {
@@ -19,6 +19,7 @@ import { partnerName } from '@shared/engine/util'
 import { useStore } from '../store'
 import { port } from '../port'
 import { Field, PickOne, Photo, Sheet } from '@ui/kit'
+import { PaperRows, PaperSheet } from './Money'
 import { Icon } from '@ui/icons'
 import { Art } from '@ui/art'
 import { dayName, dueLabel, timeRange } from '@ui/format'
@@ -210,7 +211,10 @@ export function StageSheet({
   const [paperName, setPaperName] = useState('')
   const [caption, setCaption] = useState('')
   const [busy, setBusy] = useState(false)
+  const [paperId, setPaperId] = useState<string | null>(null)
   if (!data) return null
+  const openPaper = paperId ? project.documents.find((d) => d.id === paperId) : undefined
+  if (openPaper) return <PaperSheet project={project} paper={openPaper} viewer={viewer} onClose={() => setPaperId(null)} />
   const stages = stageTimeline(data, project)
   const stage = stages.find((s) => s.id === stageId)
   if (!stage) return null
@@ -222,7 +226,7 @@ export function StageSheet({
   const steps = journey?.stages.find((s) => s.id === stage.id)?.steps ?? []
   const tasks = project.tasks.filter((x) => x.stage_id === stage.id && x.state !== 'cancelled')
   const count = subtaskCount(tasks.filter((x) => x.rework_of === null))
-  const papers = project.documents.filter((d) => d.stage_id === stage.id).sort((a, b) => b.at.localeCompare(a.at))
+  const papers = project.documents.filter((d) => d.stage_id === stage.id).sort((a, b) => (a.at ? 1 : 0) - (b.at ? 1 : 0) || b.at.localeCompare(a.at))
   const photos = project.site_photos.filter((p) => p.stage_id === stage.id).sort((a, b) => b.at.localeCompare(a.at))
 
   const addPhoto = async (): Promise<void> => {
@@ -330,7 +334,7 @@ export function StageSheet({
           <h2>{t('customer.journey.papers')}</h2>
           <span className="count">{papers.length}</span>
         </div>
-        {papers.length === 0 ? <p className="small">{t('customer.journey.papers_empty')}</p> : <PaperList papers={papers} />}
+        {papers.length === 0 ? <p className="small">{t('customer.journey.papers_empty')}</p> : <PaperRows project={project} papers={papers} onOpen={setPaperId} />}
         <Field label={t('customer.journey.paper_name')} hint={t('customer.journey.paper_name_hint')}>
           <input value={paperName} onChange={(e) => setPaperName(e.target.value)} />
         </Field>
@@ -340,33 +344,6 @@ export function StageSheet({
         </button>
       </section>
     </Sheet>
-  )
-}
-
-export function PaperList({ papers }: { papers: ProjectDocument[] }): ReactNode {
-  const { data, now, toast } = useStore()
-  const open = async (paper: ProjectDocument): Promise<void> => {
-    if (paper.path.startsWith('sample:')) return toast(t('customer.journey.sample_file'))
-    const ok = await port.openFile(paper.path)
-    if (!ok) toast(t('customer.journey.open_failed'), 'error', t('customer.journey.open_failed_next'))
-  }
-  return (
-    <div className="list">
-      {papers.map((paper) => (
-        <button key={paper.id} className="item" onClick={() => void open(paper)}>
-          <Icon name="document" />
-          <span className="grow stack tight" style={{ gap: 2 }}>
-            <span className="item-title">{paper.title}</span>
-            <span className="small">
-              {[t(`customer.journey.doc_category.${paper.category}`), paper.file_name, dayName(paper.at, now), data ? partnerName(data, paper.by) : ''].filter(Boolean).join(' · ')}
-            </span>
-          </span>
-          <span className={`chip ${paper.status === 'approved' ? 'done' : paper.status === 'rejected' ? 'blocked' : ''}`}>
-            {t(`customer.journey.doc_status.${paper.status}`)}
-          </span>
-        </button>
-      ))}
-    </div>
   )
 }
 

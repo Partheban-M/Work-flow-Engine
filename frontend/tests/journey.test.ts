@@ -92,7 +92,7 @@ describe('My Journey: papers and photos per stage', () => {
     run(data, { type: 'photo.add', project_id: p.id, stage_id: 'foundation', step_id: 'fnd_work', path: 'attachments/abc124.jpg', caption: 'Footing', by: 'fam_priya' })
     const after = project(data)
     expect(after.documents.length).toBe(docs + 1)
-    expect(after.documents.at(-1)).toMatchObject({ stage_id: 'foundation', title: 'Soil test report', category: 'stage', status: 'uploaded', file_name: 'soil.pdf', at: NOW })
+    expect(after.documents.at(-1)).toMatchObject({ stage_id: 'foundation', title: 'Soil test report', category: 'upload', status: 'uploaded', required: false, file_name: 'soil.pdf', at: NOW })
     expect(after.site_photos.length).toBe(photos + 1)
     expect(after.site_photos.at(-1)).toMatchObject({ stage_id: 'foundation', step_id: 'fnd_work', task_id: primaryTask(after, 'fnd_work')!.id, by: 'fam_priya' })
   })

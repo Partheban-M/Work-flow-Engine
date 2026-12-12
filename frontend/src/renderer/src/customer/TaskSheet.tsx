@@ -15,6 +15,8 @@ import type { Nav } from './App'
 import { personOn } from './Tracks'
 import { CatalogueSheet, filtersFromVoice, loadLibrary, type CatalogueStart } from './Catalogue'
 import { DelegateSheet } from './Family'
+import { paymentForTask, payable } from '@shared/engine/money'
+import { PaymentBadge, money } from './Money'
 
 const ACTION_LABEL: Record<string, string> = {
   approval: 'customer.todo.approve',
@@ -47,6 +49,8 @@ export function TaskSheet({ project, task, viewer, language, nav, onClose }: { p
   const canAct = mine && task.state === 'ready' && allowed
   const choices = (step?.options ?? []).map((o) => lt(o))
   const needsChoice = task.kind === 'choice' && choices.length > 0
+  // payments are logged in the 3-step payment flow, not ticked here
+  const payment = task.kind === 'payment' ? paymentForTask(project, task.id) : undefined
 
   // Closing with something said or typed but not finished leaves a reminder on the home screen.
   useEffect(() => {
@@ -167,15 +171,25 @@ export function TaskSheet({ project, task, viewer, language, nav, onClose }: { p
 
       {mine && task.state === 'ready' && !allowed && <p className="small">{t('customer.family.only_owner', { name: viewer.customer.name.split(' ')[0] })}</p>}
 
-      {canAct && (
+      {payment && (
+        <div className="card stack tight">
+          <div className="row">
+            <span className="grow strong">{money(payment.amount)}</span>
+            <PaymentBadge payment={payment} />
+          </div>
+          {payable(project, payment) && allowed && (
+            <button className="btn primary block" onClick={() => nav.pay(payment.id)}>
+              <Icon name="payment" />
+              {t('customer.money.pay')}
+            </button>
+          )}
+          <button className="btn quiet sm" onClick={() => { onClose(); nav.more('payments') }}>{t('customer.money.open')}</button>
+        </div>
+      )}
+
+      {canAct && !payment && (
         <div className="stack">
           <p>{t(`customer.todo.explain.${task.kind}`)}</p>
-          {task.kind === 'payment' && (
-            <dl className="facts">
-              <dt>{t('customer.todo.amount')}</dt>
-              <dd>{t('customer.todo.amount_empty')}</dd>
-            </dl>
-          )}
 
           {(task.kind === 'choice' || task.kind === 'document') && (
             <VoiceBar language={language} hint={t(`customer.todo.voice_hint.${task.kind}`)} onResult={(text, path) => void onVoice(text, path)} />

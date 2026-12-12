@@ -31,11 +31,13 @@ export const TASK_STATES: TaskState[] = [
 /** The only moves a task may make. Anything else is refused. */
 export const TRANSITIONS: Record<TaskState, TaskState[]> = {
   pending: ['ready', 'cancelled'],
-  ready: ['assigned', 'done', 'blocked', 'cancelled'],
+  // ready -> awaiting_review: a payment the customer logged, waiting for the receiver to confirm
+  ready: ['assigned', 'done', 'blocked', 'cancelled', 'awaiting_review'],
   assigned: ['accepted', 'ready', 'rework', 'cancelled'],
   accepted: ['in_progress', 'ready', 'rework', 'cancelled'],
   in_progress: ['awaiting_review', 'done', 'blocked'],
-  awaiting_review: ['done'],
+  // awaiting_review -> ready: the receiver said the payment did not arrive
+  awaiting_review: ['done', 'ready'],
   blocked: ['ready', 'cancelled'],
   rework: ['assigned', 'cancelled'],
   done: [],
