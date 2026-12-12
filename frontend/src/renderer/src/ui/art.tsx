@@ -25,7 +25,7 @@ const ART: Record<string, [string, Tone]> = {
   building_materials: ['brick', 'brown'], tiles_sanitary: ['grid', 'teal'], paints: ['roller', 'violet'], catering: ['food', 'turmeric'],
   function_services: ['tent', 'red'], architect: ['drafting', 'blue'], electrical: ['zap', 'turmeric'], plumbing: ['bath', 'teal'], wood_doors: ['door', 'brown'],
   // quick actions
-  roadmap: ['map', 'blue'], book: ['calendar_check', 'green'], vendors: ['shop', 'turmeric'], change: ['edit', 'violet']
+  roadmap: ['map', 'blue'], book: ['calendar_check', 'green'], vendors: ['shop', 'turmeric'], change: ['edit', 'violet'], team: ['people', 'blue'], inbox: ['bell', 'red']
 }
 
 /** Pictures for the preference lists, looked up by the text shown. */

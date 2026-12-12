@@ -33,8 +33,7 @@ export function CriticalPopups({ notifications, nav }: { notifications: Notifica
             className="btn primary"
             onClick={() => {
               void read()
-              if (current.ref.task_id) nav.openTask(current.ref.task_id)
-              else nav.go('home')
+              nav.follow(current)
             }}
           >
             {t('common.open')}

@@ -9,9 +9,31 @@ import { Art } from '@ui/art'
 import { Avatar } from '@ui/people'
 import { slotLabel } from '@ui/format'
 import type { Nav } from './App'
+import { TeamList } from './Team'
+
+type VendorView = 'team' | 'find'
+
+/** The Vendors tab: the people assigned to this project first; the wider catalogue under "Find more". */
+export function Vendors({ project, nav }: { project: Project; nav: Nav }): ReactNode {
+  const [view, setView] = useState<VendorView>('team')
+  return (
+    <div className="page">
+      <h1 className="display">{t('customer.team.title')}</h1>
+      <PickOne options={['team', 'find'] as const} value={view} onChange={setView} labelOf={(v) => t(v === 'team' ? 'customer.team.my_team' : 'customer.team.find')} />
+      {view === 'team' ? (
+        <>
+          <p className="small">{t('customer.team.hint')}</p>
+          <TeamList project={project} nav={nav} />
+        </>
+      ) : (
+        <Browse project={project} nav={nav} />
+      )}
+    </div>
+  )
+}
 
 /** Catalogue: browse by category, open a profile, see items and free times, connect or book. */
-export function Vendors({ project, nav }: { project: Project; nav: Nav }): ReactNode {
+function Browse({ project, nav }: { project: Project; nav: Nav }): ReactNode {
   const { data, now } = useStore()
   const [group, setGroup] = useState('all')
   const [openId, setOpenId] = useState<string | null>(null)
@@ -26,8 +48,7 @@ export function Vendors({ project, nav }: { project: Project; nav: Nav }): React
   const open = listed.find((p) => p.id === openId)
 
   return (
-    <div className="page">
-      <h1 className="display">{t('customer.vendors.title')}</h1>
+    <div className="stack">
       <PickOne options={groups} value={group} onChange={setGroup} labelOf={groupLabel} scroll />
 
       {shown.length === 0 ? (

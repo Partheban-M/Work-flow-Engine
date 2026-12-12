@@ -2,7 +2,8 @@
 // availability and the due dates are always current.
 // Names are made up. No prices: every amount is empty and labelled "sample".
 import journeysJson from '../../data/seed/journeys.json'
-import type { CatalogueItem, Customer, Journey, Partner, Project, Slot, Task, WorkflowData } from './types'
+import type { CatalogueItem, Customer, Journey, Notification, Partner, Project, Slot, Task, WorkflowData } from './types'
+import { lt } from './strings'
 import { FILE_VERSION } from './types'
 import { advance } from './engine/advance'
 import { createProject, newPayment, pendingPaper } from './engine/actions'
@@ -69,6 +70,8 @@ export function buildSeed(now: string = new Date().toISOString()): WorkflowData 
     partner('par_annam', 'Annam Caterers', 'vendor', { category: 'catering', about: 'Vegetarian food for family functions.', contact_medium: 'phone_call' }, created),
     partner('par_mangalam', 'Mangalam Decorators', 'vendor', { category: 'function_services', about: 'Pandal, chairs, flowers and lighting for functions.', contact_medium: 'phone_call' }, created)
   ]
+  // Demo phone numbers (not real). The app shows them with a "demo number" tag.
+  partners.forEach((p, i) => (p.phone = `+91 90000 ${10001 + i}`))
 
   // A week of availability from today. Mostly free, some busy, so the calendar looks real.
   const availability: Slot[] = []
@@ -381,6 +384,41 @@ export function buildSeed(now: string = new Date().toISOString()): WorkflowData 
     read: false,
     at: now
   })
+
+  // The team: Meena coordinates; the coordinator already put the electrician and the quality checker on
+  // the project for the coming stages. Everyone doing a step or receiving a payment is on the team anyway.
+  project.team = [
+    { partner_id: 'par_meena', since: created, by: 'par_meena' },
+    { partner_id: 'par_ravi', since: addDays(now, -5), by: 'par_meena' },
+    { partner_id: 'par_lakshmi', since: addDays(now, -5), by: 'par_meena' }
+  ]
+  // Chats: Selvam sent an update the customer has not read yet; an older chat with the architect.
+  const msg = (n: number, partnerId: string, from: 'customer' | 'partner', by: string, text: string, at: string, read: boolean): void => {
+    project.messages.push({ id: `msg_seed_${n}`, partner_id: partnerId, from, by, text, at, read })
+  }
+  msg(1, 'par_arun', 'customer', 'cus_karthik', 'Can we make the kitchen window a little wider?', atTime(addDays(now, -3), 19), true)
+  msg(2, 'par_arun', 'partner', 'par_arun', 'Yes, I will show you the change in the electrical layout review.', atTime(addDays(now, -3), 20), true)
+  msg(3, 'par_selvam', 'customer', 'cus_karthik', 'What time do you start tomorrow?', atTime(addDays(now, -1), 18), true)
+  msg(4, 'par_selvam', 'partner', 'par_selvam', 'We start at 9. The PCC bed will be laid in the morning.', atTime(addDays(now, -1), 19), true)
+  msg(5, 'par_selvam', 'partner', 'par_selvam', 'Footing steel is tied. Please come and see it in the evening if you can.', atTime(now, 10, 30), false)
+  project.calls = [{ id: 'cal_seed_1', partner_id: 'par_selvam', by: 'cus_karthik', at: atTime(addDays(now, -2), 8, 15) }]
+  // Ratings the customer gave for finished work.
+  const rate = (taskStep: string, partnerId: string, stars: number, comment: string, days: number): void => {
+    const x = task(taskStep)
+    const at = atTime(addDays(now, days), 20)
+    project.ratings.push({ id: `rat_seed_${project.ratings.length + 1}`, partner_id: partnerId, task_id: x.id, stage_id: x.stage_id, by: 'cus_karthik', stars, comment, at, updated_at: at })
+  }
+  rate('des_concept', 'par_arun', 5, 'Listened to us and explained every room.', -26)
+  rate('fnd_materials', 'par_murugan', 4, 'Delivered on time. One cement bag was torn.', -3)
+
+  // Earlier updates the customer already read, so the notification center shows every kind.
+  const past = (id: string, type: string, message: string, ref: Omit<Notification['ref'], 'project_id'>, at: string): void => {
+    data.notifications.push({ id, to: { kind: 'customer', id: 'cus_karthik' }, severity: 'info', type, message, ref: { project_id: project.id, ...ref }, read: true, at })
+  }
+  past('ntf_seed_apt_ok', 'appointment_accepted', 'Arun Prakash accepted your appointment.', { appointment_id: 'apt_arun_review', partner_id: 'par_arun' }, addDays(now, -1))
+  past('ntf_seed_paid', 'payment_confirmed', `Meena Rajan confirmed your payment: ${lt(advancePay.title)}, Rs 5,00,000 (sample)`, { payment_id: advancePay.id, task_id: advancePay.task_id ?? undefined }, advancePay.confirmed_at!)
+  const planPaper = project.documents.find((d) => d.title === 'Building plan approval')!
+  past('ntf_seed_plan', 'document_approved', 'Arun Prakash approved your paper: Building plan approval', { document_id: planPaper.id, stage_id: planPaper.stage_id }, addDays(now, -18))
 
   advance(data, now)
   return data

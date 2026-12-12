@@ -13,18 +13,20 @@ import { Catalogue } from './Catalogue'
 import { Technical } from './Technical'
 import { Assign } from './Assign'
 import { Me } from './Me'
+import { Messages } from './Messages'
+import { projectsOfPartner, unreadMessages } from '@shared/engine/team'
 
-type Tab = 'today' | 'calendar' | 'requests' | 'catalogue' | 'project' | 'assign' | 'me'
+type Tab = 'today' | 'calendar' | 'requests' | 'catalogue' | 'project' | 'assign' | 'messages' | 'me'
 
-// One app; the tabs change with the role.
+// One app; the tabs change with the role. Everyone can be booked for a meeting and chatted with.
 const TABS: Record<Role, Tab[]> = {
-  vendor: ['today', 'calendar', 'requests', 'catalogue', 'me'],
-  architect: ['today', 'calendar', 'requests', 'project', 'me'],
-  labour: ['today', 'calendar', 'me'],
-  quality_checker: ['today', 'calendar', 'me'],
-  coordinator: ['assign', 'today', 'calendar', 'me']
+  vendor: ['today', 'calendar', 'requests', 'messages', 'catalogue', 'me'],
+  architect: ['today', 'calendar', 'requests', 'messages', 'project', 'me'],
+  labour: ['today', 'calendar', 'requests', 'messages', 'me'],
+  quality_checker: ['today', 'calendar', 'requests', 'messages', 'me'],
+  coordinator: ['assign', 'today', 'calendar', 'requests', 'messages', 'me']
 }
-const ICONS: Record<Tab, string> = { today: 'list', calendar: 'calendar', requests: 'people', catalogue: 'store', project: 'blueprint', assign: 'spark', me: 'user' }
+const ICONS: Record<Tab, string> = { today: 'list', calendar: 'calendar', requests: 'people', catalogue: 'store', project: 'blueprint', assign: 'spark', messages: 'sms', me: 'user' }
 
 export function App(): ReactNode {
   const { data, loadError } = useStore()
@@ -73,7 +75,8 @@ export function App(): ReactNode {
   const current: Tab = tab && allowed.includes(tab) ? tab : allowed[0]
   const waiting = tasksFor(data, partner.id).filter((x) => x.task.state === 'assigned').length
   const requests = appointmentsFor(data, partner.id).filter((x) => x.appointment.state === 'requested').length
-  const badges: Partial<Record<Tab, number>> = { today: waiting, requests, assign: assignable(data).length }
+  const chats = projectsOfPartner(data, partner.id).reduce((n, p) => n + unreadMessages(p, partner.id, 'partner'), 0)
+  const badges: Partial<Record<Tab, number>> = { today: waiting, requests, assign: assignable(data).length, messages: chats }
   const tabs: TabDef[] = allowed.map((id) => ({ id, label: t(`partner.tabs.${id}`), icon: ICONS[id], badge: badges[id] }))
 
   return (
@@ -85,6 +88,7 @@ export function App(): ReactNode {
         {current === 'catalogue' && <Catalogue partner={partner} />}
         {current === 'project' && <Technical partner={partner} />}
         {current === 'assign' && <Assign partner={partner} />}
+        {current === 'messages' && <Messages partner={partner} />}
         {current === 'me' && <Me partner={partner} onSwitch={() => setPartnerId(null)} />}
       </main>
       <Tabbar tabs={tabs} current={current} onChange={(id) => setTab(id as Tab)} />

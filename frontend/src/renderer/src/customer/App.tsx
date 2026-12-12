@@ -1,5 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import type { Language } from '@shared/types'
+import type { Language, Notification } from '@shared/types'
+import { notificationTarget, type NotificationCategory } from '@shared/engine/team'
+import { UpdatesSheet } from '@ui/Updates'
+import { TeamProfile, type ProfileFocus } from './Team'
+import { StageSheet } from './Journey'
 import { t } from '@shared/strings'
 import { draftsFor, projectOf, todosFor, unread, viewerOf } from '@shared/engine/selectors'
 import { useSession, useStore } from '../store'
@@ -15,7 +19,7 @@ import { Me } from './Me'
 import { TaskSheet } from './TaskSheet'
 import { CriticalPopups } from './Popups'
 import { BookingSheet, ChangeSheet } from './Sheets'
-import { PapersSheet, PaymentFlowSheet, PaymentsSheet } from './Money'
+import { PaperSheet, PapersSheet, PaymentDetailSheet, PaymentFlowSheet, PaymentsSheet } from './Money'
 
 export type Tab = 'home' | 'roadmap' | 'vendors' | 'me'
 
@@ -36,6 +40,15 @@ export interface Nav {
   pay(paymentId: string): void
   /** open a page from the More tab */
   more(page: MorePage): void
+  /** open a team member's profile, optionally straight into chat, call, booking or one meeting */
+  vendor(partnerId: string, focus?: ProfileFocus): void
+  /** the notification center */
+  inbox(category?: NotificationCategory): void
+  /** jump to what a notification is about */
+  follow(n: Notification): void
+  stage(stageId: string): void
+  payment(paymentId: string): void
+  paper(documentId: string): void
 }
 
 export type MorePage = 'payments' | 'papers'
@@ -66,6 +79,11 @@ export function App(): ReactNode {
   const [changing, setChanging] = useState(false)
   const [paying, setPaying] = useState<string | null>(null)
   const [morePage, setMorePage] = useState<MorePage | null>(null)
+  const [vendorOpen, setVendorOpen] = useState<{ id: string; focus: ProfileFocus } | null>(null)
+  const [inbox, setInbox] = useState<NotificationCategory | 'all' | null>(null)
+  const [stageOpen, setStageOpen] = useState<string | null>(null)
+  const [paymentOpen, setPaymentOpen] = useState<string | null>(null)
+  const [paperOpen, setPaperOpen] = useState<string | null>(null)
 
   if (loadError) return (<><LoadProblem error={loadError} /><Toasts /></>)
   if (!data) return <div className="page center-page small">{t('common.loading')}</div>
@@ -112,9 +130,26 @@ export function App(): ReactNode {
     askChange: () => setChanging(true),
     pay: (id) => {
       setTaskId(null)
+      setPaymentOpen(null)
       setPaying(id)
     },
-    more: setMorePage
+    more: setMorePage,
+    vendor: (id, focus = null) => setVendorOpen({ id, focus }),
+    inbox: (category) => setInbox(category ?? 'all'),
+    stage: setStageOpen,
+    payment: setPaymentOpen,
+    paper: setPaperOpen,
+    follow: (n) => {
+      const target = notificationTarget(data, n)
+      setInbox(null)
+      if (target.kind === 'payment') setPaymentOpen(target.id)
+      else if (target.kind === 'paper') setPaperOpen(target.id)
+      else if (target.kind === 'meeting') setVendorOpen({ id: target.partner_id, focus: { meeting: target.id } })
+      else if (target.kind === 'task') setTaskId(target.id)
+      else if (target.kind === 'stage') setStageOpen(target.id)
+      else if (target.kind === 'vendor') setVendorOpen({ id: target.id, focus: null })
+      else setTab('home')
+    }
   }
   const todoCount =
     todosFor(data, project, viewer).mine.length + (FEATURES.voice ? draftsFor(project, viewer).length : 0) + (viewer.member ? 0 : project.appointments.filter((a) => a.state === 'proposed').length)
@@ -126,6 +161,10 @@ export function App(): ReactNode {
   ]
   const task = taskId ? project.tasks.find((x) => x.id === taskId) : undefined
   const payment = paying ? project.payments.find((x) => x.id === paying) : undefined
+  const vendor = vendorOpen ? data.partners.find((p) => p.id === vendorOpen.id) : undefined
+  const paymentDetail = paymentOpen ? project.payments.find((x) => x.id === paymentOpen) : undefined
+  const paper = paperOpen ? project.documents.find((x) => x.id === paperOpen) : undefined
+  const sheetOpen = !!(task || booking || changing || payment || morePage || vendor || inbox || stageOpen || paymentDetail || paper)
 
   return (
     <div className="app">
@@ -143,7 +182,12 @@ export function App(): ReactNode {
       {morePage === 'payments' && !payment && <PaymentsSheet project={project} onPay={nav.pay} onClose={() => setMorePage(null)} />}
       {morePage === 'papers' && <PapersSheet project={project} viewer={viewer} onClose={() => setMorePage(null)} />}
       {payment && <PaymentFlowSheet project={project} payment={payment} viewer={viewer} onClose={() => setPaying(null)} />}
-      {!task && !booking && !changing && !payment && !morePage && <CriticalPopups notifications={unread(data, 'customer', viewer.id, 'critical')} nav={nav} />}
+      {vendor && <TeamProfile key={`${vendor.id}-${JSON.stringify(vendorOpen?.focus)}`} partner={vendor} project={project} viewer={viewer} focus={vendorOpen?.focus ?? null} onClose={() => setVendorOpen(null)} />}
+      {stageOpen && <StageSheet project={project} viewer={viewer} stageId={stageOpen} onStage={setStageOpen} onClose={() => setStageOpen(null)} nav={nav} />}
+      {paymentDetail && !payment && <PaymentDetailSheet project={project} payment={paymentDetail} onPay={nav.pay} onClose={() => setPaymentOpen(null)} />}
+      {paper && <PaperSheet project={project} paper={paper} viewer={viewer} onClose={() => setPaperOpen(null)} />}
+      {inbox && <UpdatesSheet kind="customer" id={viewer.id} start={inbox} onOpen={nav.follow} onClose={() => setInbox(null)} />}
+      {!sheetOpen && <CriticalPopups notifications={unread(data, 'customer', viewer.id, 'critical')} nav={nav} />}
       <Toasts />
     </div>
   )

@@ -22,6 +22,7 @@ export function advance(data: WorkflowData, now: string): void {
     unlockSteps(data, project, now)
     checkDeadlines(data, project, now)
     checkNoOneFree(data, project, now)
+    remind(data, project, now)
     project.roadmap_progress = computeRoadmap(data, project)
     project.approvals = computeApprovals(project)
   }
@@ -140,6 +141,51 @@ function checkNoOneFree(data: WorkflowData, project: Project, now: string): void
         notifyCoordinators(data, 'critical', 'no_one_free', t('engine.no_one_free', { title }), { project_id: project.id, task_id: task.id }, now)
       }
     }
+  }
+}
+
+/** Sends each reminder once: meetings today or tomorrow, payments due within 3 days (or late), the customer's to-dos due within 3 days. */
+function remind(data: WorkflowData, project: Project, now: string): void {
+  const nowMs = new Date(now).getTime()
+  const within = (iso: string | null, ms: number): boolean => {
+    if (!iso) return false
+    const at = new Date(iso).getTime()
+    return at >= nowMs && at - nowMs <= ms
+  }
+  const sent = (type: string, toId: string, key: (n: WorkflowData['notifications'][number]) => boolean): boolean =>
+    data.notifications.some((n) => n.type === type && n.to.id === toId && key(n))
+
+  const endOfTomorrow = new Date(now)
+  endOfTomorrow.setDate(endOfTomorrow.getDate() + 1)
+  endOfTomorrow.setHours(23, 59, 59, 999)
+  for (const a of project.appointments) {
+    if (a.state !== 'accepted' || !within(a.start, endOfTomorrow.getTime() - nowMs)) continue
+    const ref = { project_id: project.id, appointment_id: a.id, partner_id: a.partner_id }
+    const when = new Date(a.start).toLocaleString('en-IN', { weekday: 'short', hour: 'numeric', minute: '2-digit' })
+    if (!sent('meeting_reminder', a.customer_id, (n) => n.ref.appointment_id === a.id)) {
+      notify(data, { kind: 'customer', id: a.customer_id }, 'info', 'meeting_reminder', t('engine.meeting_reminder', { name: partnerName(data, a.partner_id), purpose: a.purpose, when }), ref, now)
+    }
+    if (!sent('meeting_reminder', a.partner_id, (n) => n.ref.appointment_id === a.id)) {
+      notify(data, { kind: 'partner', id: a.partner_id }, 'info', 'meeting_reminder', t('engine.meeting_reminder', { name: partnerName(data, a.customer_id), purpose: a.purpose, when }), ref, now)
+    }
+  }
+
+  for (const pay of project.payments) {
+    if (pay.status !== 'pending') continue
+    const task = pay.task_id ? project.tasks.find((x) => x.id === pay.task_id) : undefined
+    if (!task || task.state !== 'ready' || !task.when.due) continue
+    const late = new Date(task.when.due).getTime() < nowMs
+    if (!late && !within(task.when.due, 3 * DAY)) continue
+    if (sent('payment_reminder', project.customer_id, (n) => n.ref.payment_id === pay.id)) continue
+    notify(data, { kind: 'customer', id: project.customer_id }, 'info', 'payment_reminder', t(late ? 'engine.payment_overdue' : 'engine.payment_reminder', { title: lt(pay.title) }), { project_id: project.id, payment_id: pay.id, task_id: task.id }, now)
+  }
+
+  for (const task of project.tasks) {
+    if (task.actor_role !== 'customer' || task.state !== 'ready' || task.kind === 'payment' || task.kind === 'approval') continue
+    if (!within(task.when.due, 3 * DAY)) continue
+    const to = task.delegate?.to ?? project.customer_id
+    if (sent('task_due', to, (n) => n.ref.task_id === task.id)) continue
+    notify(data, { kind: 'customer', id: to }, 'info', 'task_due', t('engine.task_due', { title: lt(task.title) }), { project_id: project.id, task_id: task.id, stage_id: task.stage_id }, now)
   }
 }
 

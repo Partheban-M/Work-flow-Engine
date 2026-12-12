@@ -1,6 +1,6 @@
 // Shape of data/workflow_data.json. Pure types: no Electron, no DOM.
 
-export const FILE_VERSION = 4
+export const FILE_VERSION = 5
 
 export type Role = 'vendor' | 'architect' | 'labour' | 'quality_checker' | 'coordinator'
 export type ActorRole = Role | 'customer'
@@ -303,6 +303,49 @@ export interface Payment {
   history: { at: string; by: string; status: PaymentStatus; note?: string }[]
 }
 
+/** One message in the chat between the customer side and one partner on the project. */
+export interface ChatMessage {
+  id: string
+  partner_id: string
+  /** which side wrote it */
+  from: 'customer' | 'partner'
+  /** customer, family member or partner id */
+  by: string
+  text: string
+  at: string
+  /** read by the other side */
+  read: boolean
+}
+
+/** A call the customer started from the app. The demo does not place real calls: it keeps a log. */
+export interface CallLog {
+  id: string
+  partner_id: string
+  by: string
+  at: string
+}
+
+/** The customer's rating of a partner for one finished piece of work. */
+export interface Rating {
+  id: string
+  partner_id: string
+  task_id: string
+  stage_id: string
+  by: string
+  /** 1 to 5 */
+  stars: number
+  comment: string
+  at: string
+  updated_at: string
+}
+
+/** A partner the coordinator put on the project ahead of their work (for example the electrician). */
+export interface TeamMember {
+  partner_id: string
+  since: string
+  by: string
+}
+
 /** A photo of the site. Daily and weekly views and the monthly summary are worked out from `at`. */
 export interface SitePhoto {
   id: string
@@ -410,6 +453,12 @@ export interface Project {
   site_photos: SitePhoto[]
   /** payments the customer logged, one per payment step plus any extra ones */
   payments: Payment[]
+  /** partners put on the project ahead of their work; people already doing a step are on the team anyway */
+  team: TeamMember[]
+  /** chat with each partner on the team */
+  messages: ChatMessage[]
+  calls: CallLog[]
+  ratings: Rating[]
   created_at: string
 }
 
@@ -427,7 +476,16 @@ export interface Notification {
   severity: 'info' | 'critical'
   type: string
   message: string
-  ref: { project_id: string | null; task_id?: string; appointment_id?: string }
+  /** what the notification is about; the app opens it when tapped */
+  ref: {
+    project_id: string | null
+    task_id?: string
+    appointment_id?: string
+    payment_id?: string
+    document_id?: string
+    stage_id?: string
+    partner_id?: string
+  }
   read: boolean
   at: string
 }
@@ -614,6 +672,10 @@ export type Action =
       by: string
     }
   | { type: 'payment.confirm'; project_id: string; payment_id: string; by: string; received: boolean; note?: string }
+  | { type: 'chat.send'; project_id: string; partner_id: string; from: 'customer' | 'partner'; by: string; text: string }
+  | { type: 'chat.read'; project_id: string; partner_id: string; reader: 'customer' | 'partner' }
+  | { type: 'call.log'; project_id: string; partner_id: string; by: string }
+  | { type: 'rating.save'; project_id: string; partner_id: string; task_id: string; by: string; stars: number; comment?: string }
   | { type: 'photo.add'; project_id: string; stage_id: string; step_id?: string | null; path: string; caption?: string; by: string }
 
 /** What the UI gets back from dispatch(). Errors always carry a next step. */

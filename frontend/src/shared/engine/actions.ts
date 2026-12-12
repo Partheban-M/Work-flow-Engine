@@ -29,6 +29,7 @@ import {
   setState
 } from './rules'
 import { EngineError, findProject, findTask, journeyOf, newId, overlaps, partnerName, primaryTask } from './util'
+import { onTeam } from './team'
 import { validateDecision } from './validate'
 
 export interface ActionContext {
@@ -92,6 +93,10 @@ export function createProject(customer: Customer, journey: Journey, siteAddress:
     documents: [],
     site_photos: [],
     payments: [],
+    team: [],
+    messages: [],
+    calls: [],
+    ratings: [],
     created_at: now
   }
   for (const stage of journey.stages) {
@@ -836,10 +841,10 @@ function run(data: WorkflowData, action: Action, now: string): ActionOutcome {
       const id = doc.id
       const title = doc.title
       if (by === project.customer_id || !data.partners.some((p) => p.id === by)) {
-        notifyCoordinators(data, 'info', 'document_added', t('engine.document_added', { name: partnerName(data, by), title }), { project_id: project.id }, now)
+        notifyCoordinators(data, 'info', 'document_added', t('engine.document_added', { name: partnerName(data, by), title }), { project_id: project.id, document_id: id }, now)
       }
       if (by !== project.customer_id) {
-        notify(data, { kind: 'customer', id: project.customer_id }, 'info', 'document_added', t('engine.document_added', { name: partnerName(data, by), title }), { project_id: project.id }, now)
+        notify(data, { kind: 'customer', id: project.customer_id }, 'info', 'document_added', t('engine.document_added', { name: partnerName(data, by), title }), { project_id: project.id, document_id: id }, now)
       }
       return { created_id: id }
     }
@@ -863,7 +868,7 @@ function run(data: WorkflowData, action: Action, now: string): ActionOutcome {
           action.status === 'rejected' ? 'critical' : 'info',
           `document_${action.status}`,
           t(`engine.document_${action.status}`, { title: doc.title, name: reviewer.name, note }),
-          { project_id: project.id },
+          { project_id: project.id, document_id: doc.id },
           now
         )
       }
@@ -901,7 +906,7 @@ function run(data: WorkflowData, action: Action, now: string): ActionOutcome {
       payment.history.push({ at: now, by, status, ...(note ? { note } : {}) })
       if (task) setState(task, 'awaiting_review', by, now, { note: t('engine.payment_logged_note', { mode: t(`engine.mode.${action.mode}`) }) })
       const vars = { customer: partnerName(data, project.customer_id), title: lt(payment.title), amount: rupees(payment.amount), mode: t(`engine.mode.${action.mode}`) }
-      const ref = { project_id: project.id, ...(task ? { task_id: task.id } : {}) }
+      const ref = { project_id: project.id, payment_id: payment.id, ...(task ? { task_id: task.id } : {}) }
       if (payment.payee_id) notify(data, { kind: 'partner', id: payment.payee_id }, 'critical', 'payment_to_confirm', t(action.mode === 'cash' ? 'engine.cash_to_confirm' : 'engine.payment_to_confirm', vars), ref, now)
       if (!data.partners.some((p) => p.id === payment.payee_id && p.role === 'coordinator')) {
         notifyCoordinators(data, 'info', 'payment_logged', t('engine.payment_logged', vars), ref, now)
@@ -919,7 +924,7 @@ function run(data: WorkflowData, action: Action, now: string): ActionOutcome {
       const note = text(action.note)
       const task = payment.task_id ? findTask(project, payment.task_id) : undefined
       const vars = { name: partner.name, title: lt(payment.title), amount: rupees(payment.amount), note }
-      const ref = { project_id: project.id, ...(task ? { task_id: task.id } : {}) }
+      const ref = { project_id: project.id, payment_id: payment.id, ...(task ? { task_id: task.id } : {}) }
       if (action.received) {
         payment.status = 'confirmed'
         payment.confirmed_by = partner.id
@@ -935,6 +940,69 @@ function run(data: WorkflowData, action: Action, now: string): ActionOutcome {
       if (task && task.state === 'awaiting_review') setState(task, 'ready', partner.id, now, { note })
       notify(data, { kind: 'customer', id: project.customer_id }, 'critical', 'payment_not_received', t('engine.payment_not_received', vars), ref, now)
       return {}
+    }
+
+    // ------------------------------------------------- team: chat, calls, ratings
+    case 'chat.send': {
+      const project = findProject(data, action.project_id)
+      const partner = data.partners.find((p) => p.id === action.partner_id)
+      if (!partner) throw new EngineError('not_found')
+      if (!onTeam(data, project, partner.id)) throw new EngineError('not_on_team', { name: partner.name })
+      const body = text(action.text)
+      if (!body) throw new EngineError('message_required')
+      if (body.length > 1000) throw new EngineError('message_too_long')
+      const from = action.from === 'partner' ? 'partner' : 'customer'
+      const by = from === 'partner' ? (action.by === partner.id ? partner.id : '') : personOf(data, project, action.by)
+      if (!by || (from === 'customer' && data.partners.some((p) => p.id === by))) throw new EngineError('not_your_task')
+      const id = newId('msg')
+      project.messages.push({ id, partner_id: partner.id, from, by, text: body, at: now, read: false })
+      return { created_id: id }
+    }
+
+    case 'chat.read': {
+      const project = findProject(data, action.project_id)
+      for (const m of project.messages) if (m.partner_id === action.partner_id && m.from !== action.reader) m.read = true
+      return {}
+    }
+
+    case 'call.log': {
+      const project = findProject(data, action.project_id)
+      const partner = data.partners.find((p) => p.id === action.partner_id)
+      if (!partner) throw new EngineError('not_found')
+      if (!onTeam(data, project, partner.id)) throw new EngineError('not_on_team', { name: partner.name })
+      const by = personOf(data, project, action.by)
+      const id = newId('cal')
+      project.calls.push({ id, partner_id: partner.id, by, at: now })
+      notify(data, { kind: 'partner', id: partner.id }, 'info', 'call', t('engine.call', { name: partnerName(data, by), phone: partner.phone }), { project_id: project.id, partner_id: partner.id }, now)
+      return { created_id: id }
+    }
+
+    case 'rating.save': {
+      const project = findProject(data, action.project_id)
+      const by = text(action.by)
+      const customer = data.customers.find((c) => c.id === project.customer_id)
+      if (by !== project.customer_id && !customer?.family.some((m) => m.id === by)) throw new EngineError('not_your_task')
+      const task = findTask(project, action.task_id)
+      if (task.state !== 'done' || task.who.assignee_id !== action.partner_id) throw new EngineError('rating_not_allowed')
+      const stars = Number(action.stars)
+      if (!Number.isInteger(stars) || stars < 1 || stars > 5) throw new EngineError('stars_required')
+      const comment = text(action.comment)
+      const found = project.ratings.find((r) => r.task_id === task.id && r.by === by)
+      if (found) {
+        Object.assign(found, { stars, comment, updated_at: now })
+      } else {
+        project.ratings.push({ id: newId('rat'), partner_id: action.partner_id, task_id: task.id, stage_id: task.stage_id, by, stars, comment, at: now, updated_at: now })
+      }
+      notify(
+        data,
+        { kind: 'partner', id: action.partner_id },
+        'info',
+        'rating',
+        t('engine.rated', { name: partnerName(data, by), stars, title: lt(task.title) }),
+        { project_id: project.id, task_id: task.id },
+        now
+      )
+      return { created_id: found?.id ?? project.ratings[project.ratings.length - 1].id }
     }
 
     case 'photo.add': {

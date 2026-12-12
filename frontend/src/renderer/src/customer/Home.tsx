@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import type { Appointment, Draft, Project, Task } from '@shared/types'
 import { lt, t } from '@shared/strings'
 import { actionAlerts, customerBuckets, customerNextKey, draftsFor, homeSummary, journeyFor, liveAppointments, openIssues, partnerById, todaySchedule, todosFor, trackOfStep, trackSummaries, unread, updatesFeed, type ActionAlert, type Viewer } from '@shared/engine/selectors'
@@ -10,12 +10,11 @@ import { Art } from '@ui/art'
 import { Avatar, NoAvatar } from '@ui/people'
 import { ago, dayName, dueLabel, slotLabel, timeRange } from '@ui/format'
 import type { Nav } from './App'
-import { UpdatesSheet } from '@ui/Updates'
 import { Segments, personOn, trackLine } from './Tracks'
+import { CurrentStageCard } from './Journey'
 
 export function Home({ viewer, project, nav }: { viewer: Viewer; project: Project; nav: Nav }): ReactNode {
   const { data, dispatch, now } = useStore()
-  const [updates, setUpdates] = useState(false)
   if (!data) return null
 
   const nowIso = now.toISOString()
@@ -46,7 +45,7 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
           <h1 className="display">{project.title}</h1>
           {viewer.member && <span className="small">{t('customer.home.helping', { name: viewer.customer.name })}</span>}
         </div>
-        <button className="icon-btn" aria-label={t('updates.title')} onClick={() => setUpdates(true)}>
+        <button className="icon-btn" data-bell aria-label={t('inbox.title')} onClick={() => nav.inbox()}>
           <Icon name="bell" />
           {news > 0 && <span className="badge">{news}</span>}
         </button>
@@ -69,10 +68,13 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
         </dl>
       </section>
 
+      <CurrentStageCard project={project} onOpen={nav.stage} />
+
       <section>
         <div className="section-head">
           <h2>{t('customer.home.action.title')}</h2>
           <span className="count">{alerts.length}</span>
+          <button className="btn quiet sm" onClick={() => nav.inbox('delay')}>{t('inbox.title')}</button>
         </div>
         {alerts.length === 0 ? (
           <p className="small">{t('customer.home.action.empty')}</p>
@@ -113,7 +115,12 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
             {today.map((item) => {
               const partner = partnerById(data, item.partner_id)
               return (
-                <button key={item.id} className="item" disabled={!item.task_id} onClick={() => item.task_id && nav.openTask(item.task_id)}>
+                <button
+                  key={item.id}
+                  className="item"
+                  disabled={item.kind === 'task' && !item.task_id}
+                  onClick={() => (item.kind === 'appointment' && item.partner_id ? nav.vendor(item.partner_id, { meeting: item.id }) : item.task_id && nav.openTask(item.task_id))}
+                >
                   {partner ? <Avatar id={partner.id} name={partner.name} role={partner.role} size={46} /> : <NoAvatar size={46} />}
                   <span className="grow">
                     <span className="item-title" style={{ display: 'block' }}>
@@ -160,6 +167,10 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
         <button onClick={() => nav.book()}><Art name="book" size={46} />{t('customer.home.quick.book')}</button>
         <button onClick={() => nav.go('vendors')}><Art name="vendors" size={46} />{t('customer.home.quick.vendors')}</button>
         <button onClick={() => nav.askChange()}><Art name="change" size={46} />{t('customer.home.quick.change')}</button>
+        <button onClick={() => nav.more('payments')}><Art name="payment" size={46} />{t('customer.home.quick.pay')}</button>
+        <button onClick={() => nav.more('papers')}><Art name="document" size={46} />{t('customer.home.quick.papers')}</button>
+        <button onClick={() => nav.go('vendors')}><Art name="team" size={46} />{t('customer.home.quick.team')}</button>
+        <button onClick={() => nav.inbox()}><Art name="inbox" size={46} />{t('customer.home.quick.notifications')}{news > 0 ? ` (${news})` : ''}</button>
       </div>
 
       <section>
@@ -280,26 +291,33 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
       <section>
         <div className="section-head">
           <h2>{t('customer.home.feed.title')}</h2>
-          {feed.length > 0 && <button className="btn quiet sm" onClick={() => setUpdates(true)}>{t('customer.home.feed.all')}</button>}
+          {feed.length > 0 && <button className="btn quiet sm" onClick={() => nav.inbox()}>{t('customer.home.feed.all')}</button>}
         </div>
         {feed.length === 0 ? (
           <p className="small">{t('customer.home.feed.empty')}</p>
         ) : (
           <div className="list">
             {feed.map((n) => (
-              <div key={n.id} className="item">
+              <button
+                key={n.id}
+                className="item"
+                style={{ textAlign: 'left' }}
+                onClick={() => {
+                  if (!n.read) void dispatch({ type: 'notification.read', ids: [n.id] })
+                  nav.follow(n)
+                }}
+              >
                 <Icon name={n.severity === 'critical' ? 'alert' : 'bell'} />
                 <span className="grow">
                   <span className={n.read ? '' : 'strong'} style={{ display: 'block' }}>{n.message}</span>
                   <span className="tiny">{ago(n.at, now)}</span>
                 </span>
-              </div>
+              </button>
             ))}
           </div>
         )}
       </section>
 
-      {updates && <UpdatesSheet kind="customer" id={viewer.id} onClose={() => setUpdates(false)} />}
     </div>
   )
 }

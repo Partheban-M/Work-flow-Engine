@@ -402,3 +402,13 @@ ol.steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template
 ol.steps li { padding: 8px; border-radius: var(--r-m); background: var(--paper); color: var(--ink-3); text-align: center; }
 ol.steps li.current { background: var(--blue-soft); color: var(--blue-deep); font-weight: 650; }
 ol.steps li.done { background: var(--green-soft); color: var(--green); }
+
+/* Batch 3: chat, stars, unread dot */
+.chat { display: flex; flex-direction: column; gap: 8px; min-height: 160px; }
+.bubble { display: flex; flex-direction: column; gap: 2px; max-width: 82%; padding: 8px 12px; border-radius: 14px; background: var(--paper); align-self: flex-start; }
+.bubble.mine { align-self: flex-end; background: var(--blue-soft); }
+.stars { display: inline-flex; gap: 2px; }
+.stars button { background: none; border: 0; font-size: 26px; line-height: 1; color: var(--turmeric, #c79a00); padding: 2px; }
+.stars .off { color: var(--line); }
+.dot-unread { width: 10px; height: 10px; border-radius: 5px; background: var(--blue); flex: none; }
+.actions-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
