@@ -1,7 +1,7 @@
 // My Journey: current stage, today's to-dos with subtasks, stage timeline and
 // stage sheet (papers and photos), progress tracking and the progress gallery.
 import { useState, type ReactNode } from 'react'
-import type { Partner, Project, SitePhoto, Task } from '@shared/types'
+import type { Partner, Payment, Project, ProjectDocument, SitePhoto, Task } from '@shared/types'
 import { lt, t } from '@shared/strings'
 import { homeSummary, journeyFor, partnerById, type Viewer } from '@shared/engine/selectors'
 import {
@@ -19,18 +19,23 @@ import { partnerName } from '@shared/engine/util'
 import { useStore } from '../store'
 import { port } from '../port'
 import { Field, Photo, Sheet } from '@ui/kit'
-import { PaperRows, PaperSheet } from './Money'
+import { PaperBadge, PaperSheet, rupees } from './Money'
+import { payable, paymentDue } from '@shared/engine/money'
+import { payeeFor } from '@shared/engine/actions'
+import { teamRole } from '@shared/engine/team'
+import { ScreenPage } from './ScreenPage'
+import { MapPeek } from './JourneyMap'
 import { Icon } from '@ui/icons'
 import { Art } from '@ui/art'
-import { dayName, dueLabel, timeRange } from '@ui/format'
+import { dayInline, dayName, dueLabel, timeRange } from '@ui/format'
 import type { Nav } from './App'
 import { Avatar } from '@ui/people'
 import { roleLabel } from './Team'
+import { monthFmt, stageEmoji } from './look'
 
 export type JourneyView = 'map' | 'stages' | 'progress' | 'gallery'
 export const JOURNEY_VIEWS: JourneyView[] = ['map', 'stages', 'progress', 'gallery']
 
-const monthFmt = new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric' })
 const shortFmt = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' })
 
 function StageChip({ stage }: { stage: StageInfo }): ReactNode {
@@ -280,7 +285,19 @@ export function StageList({ project, onOpen }: { project: Project; onOpen: (stag
   )
 }
 
-/** One stage: dates, steps, subtasks, papers and photos, with buttons to add more. Previous / next move along the track. */
+/** "Today, 10 Dec" for the last two days, otherwise "Mon, 8 Dec". */
+function photoDay(iso: string, now: Date): string {
+  const name = dayName(iso, now)
+  return name.includes(',') || /\d/.test(name) ? name : `${name}, ${shortFmt.format(new Date(iso))}`
+}
+
+const OPEN_STATES = new Set(['ready', 'assigned', 'accepted', 'in_progress', 'awaiting_review', 'rework', 'blocked'])
+
+/**
+ * One stage as a full screen: where it stands, who does it and what is paid, what is
+ * happening, what the customer has to do today, its papers and its photos.
+ * Everything opened from here (payment, paper, a person) opens on top, and Back returns here.
+ */
 export function StageSheet({
   project,
   viewer,
@@ -301,6 +318,8 @@ export function StageSheet({
   const [caption, setCaption] = useState('')
   const [busy, setBusy] = useState(false)
   const [paperId, setPaperId] = useState<string | null>(null)
+  const [allPeople, setAllPeople] = useState(false)
+  const [addingPaper, setAddingPaper] = useState(false)
   if (!data) return null
   const openPaper = paperId ? project.documents.find((d) => d.id === paperId) : undefined
   if (openPaper) return <PaperSheet project={project} paper={openPaper} viewer={viewer} onClose={() => setPaperId(null)} />
@@ -317,6 +336,12 @@ export function StageSheet({
   const count = subtaskCount(tasks.filter((x) => x.rework_of === null))
   const papers = project.documents.filter((d) => d.stage_id === stage.id).sort((a, b) => (a.at ? 1 : 0) - (b.at ? 1 : 0) || b.at.localeCompare(a.at))
   const photos = project.site_photos.filter((p) => p.stage_id === stage.id).sort((a, b) => b.at.localeCompare(a.at))
+  const payments = project.payments.filter((p) => p.stage_id === stage.id)
+  const paid = payments.filter((p) => p.status === 'confirmed')
+  const waiting = payments.filter((p) => p.status === 'proof_uploaded' || p.status === 'awaiting_vendor_confirmation')
+  const due = payments.filter((p) => p.status === 'pending').sort((a, b) => (paymentDue(project, a) ?? '9').localeCompare(paymentDue(project, b) ?? '9'))
+  const firstDue = due[0]
+  const firstDueDate = firstDue ? paymentDue(project, firstDue) : null
 
   const addPhoto = async (): Promise<void> => {
     setBusy(true)
@@ -345,65 +370,108 @@ export function StageSheet({
   }
 
   const pct = stage.total === 0 ? 0 : Math.round((stage.done / stage.total) * 100)
-  // who is doing this stage: everyone assigned to its work, contractor first
+  // who is doing this stage: everyone assigned to its work, the contractor first
   const people = [...new Set(tasks.map((x) => x.who.assignee_id).filter((id): id is string => !!id))]
     .map((id) => partnerById(data, id))
     .filter((p): p is Partner => !!p)
-  const OPEN = new Set(['ready', 'assigned', 'accepted', 'in_progress', 'awaiting_review', 'rework', 'blocked'])
-  const mine = tasks.filter((x) => x.actor_role === 'customer' && OPEN.has(x.state))
-  const go = (fn: () => void): void => {
-    onClose()
-    fn()
+    .sort((a, b) => Number(teamRole(b) === 'contractor') - Number(teamRole(a) === 'contractor'))
+  const lead = people[0]
+  const roleOf = (p: Partner): string => t('customer.journey.screen.your_role', { role: roleLabel(p).toLowerCase() })
+  const payeeName = (payment: Payment): string => {
+    const id = payeeFor(data, project, payment)
+    return id ? partnerName(data, id) : t(`role.${payment.payee_role}`)
   }
+  const paying = (payment: Payment): void => (payable(project, payment) ? nav.pay(payment.id) : nav.payment(payment.id))
+
+  // the customer's own work in this stage, then missing papers, then today's photo
+  const mine = tasks.filter((x) => x.actor_role === 'customer' && OPEN_STATES.has(x.state))
+  const mySteps = new Set(mine.map((x) => x.step_id))
+  // papers the customer brings: from one of their own steps (an inspector's certificate is not theirs to upload)
+  const customerPaper = (d: ProjectDocument): boolean => !d.step_id || steps.find((s) => s.id === d.step_id)?.actor_role === 'customer'
+  const needsUpload = (d: ProjectDocument): boolean => (d.status === 'pending_upload' || d.status === 'rejected') && customerPaper(d)
+  const missing = papers.filter((d) => needsUpload(d) && !(d.step_id && mySteps.has(d.step_id)))
+  const working = stage.status === 'current' || stage.status === 'blocked'
+  const photoToday = photos.some((p) => new Date(p.at).toDateString() === now.toDateString())
 
   return (
-    <Sheet title={lt(stage.title)} onClose={onClose}>
+    <ScreenPage label={lt(stage.title)} onBack={onClose} top={<MapPeek />} className="stage-screen">
       <div className="stage-top" data-stage-top>
-        <div className="row wrap" style={{ gap: 8 }}>
-          {stage.status === 'current' && <span className="now-pill">{t('customer.journey.road.here')}</span>}
-          <span className="small grow">{t('customer.roadmap.stage', { n: stage.index, total: stage.of, title: lt(stage.title) })}</span>
-          <StageChip stage={stage} />
+        <h1 className="stage-name">{stageEmoji(stage.id)} {lt(stage.title)}</h1>
+        <span className={`stage-where ${stage.status}`}>
+          {stage.status === 'current'
+            ? t('customer.journey.screen.here_of', { n: stage.index, of: stage.of })
+            : `${t('customer.journey.screen.stage_of', { n: stage.index, of: stage.of })} · ${t(`customer.journey.stage_status.${stage.status}`)}`}
+        </span>
+        <div className="row" style={{ gap: 10 }}>
+          <div className="progress grow" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+            <i style={{ width: `${pct}%` }} />
+          </div>
+          <span className="strong">{t('customer.journey.road.pct_done', { percent: pct })}</span>
         </div>
-        <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-          <i style={{ width: `${pct}%` }} />
-        </div>
-        <div className="row wrap" style={{ gap: 8 }}>
-          <span className="strong grow">{t('customer.journey.road.pct_done', { percent: pct })}</span>
-          <span className="small">{t('customer.journey.stage_steps', { done: stage.done, total: stage.total })}</span>
-        </div>
-        <span className="tiny">{stageDates(stage, now)}{count.total > 0 ? ` · ${t('customer.journey.subtasks', count)}` : ''}</span>
-        <div className="sheet-actions">
-          <button className="btn outline sm" disabled={!prev} onClick={() => prev && onStage(prev.id)}>
-            <Icon name="back" size={18} />
-            {t('customer.journey.prev')}
-          </button>
-          <button className="btn outline sm" disabled={!next} onClick={() => next && onStage(next.id)}>
-            {t('customer.journey.next')}
-            <Icon name="next" size={18} />
-          </button>
-        </div>
+        <span className="tiny">
+          {stageDates(stage, now)} · {t('customer.journey.stage_steps', { done: stage.done, total: stage.total })}
+          {count.total > 0 ? ` · ${t('customer.journey.subtasks', count)}` : ''}
+        </span>
       </div>
 
-      {people.length > 0 && (
-        <section data-responsible>
-          <div className="section-title"><h2>{t('customer.journey.road.responsible')}</h2></div>
-          <div className="who-cards">
-            {people.map((p) => (
-              <div key={p.id} className="who">
-                <button className="row grow" style={{ background: 'none', border: 0, padding: 0, textAlign: 'left' }} onClick={() => go(() => nav.vendor(p.id))}>
-                  <Avatar id={p.id} name={p.name} role={p.role} size={42} />
-                  <span className="grow stack tight" style={{ gap: 1 }}>
-                    <span className="item-title">{p.name}</span>
-                    <span className="small" style={{ color: 'var(--blue)', fontWeight: 650 }}>{roleLabel(p)}</span>
-                  </span>
-                </button>
-                <button className="call-btn" data-call={p.id} onClick={() => go(() => nav.vendor(p.id, 'call'))}>
-                  <Icon name="phone" size={16} />
-                  {t('customer.team.call')}
-                </button>
-              </div>
-            ))}
-          </div>
+      <div className="duo">
+        <div className="duo-card" data-responsible>
+          <span className="eyebrow">{t('customer.journey.screen.done_by')}</span>
+          {lead ? (
+            <>
+              <button className="who-mini" onClick={() => nav.vendor(lead.id)}>
+                <Avatar id={lead.id} name={lead.name} role={lead.role} size={34} />
+                <span className="stack tight" style={{ gap: 0, minWidth: 0 }}>
+                  <span className="strong">{lead.name}</span>
+                  <span className="tiny">{roleOf(lead)}</span>
+                </span>
+              </button>
+              <button className="call-btn" data-call={lead.id} onClick={() => nav.vendor(lead.id, 'call')}>
+                <Icon name="phone" size={16} />
+                {t('customer.team.call')}
+              </button>
+            </>
+          ) : (
+            <span className="small">{t('customer.journey.screen.nobody')}</span>
+          )}
+        </div>
+        <button className="duo-card" data-stage-payments disabled={payments.length === 0} onClick={() => (firstDue ? paying(firstDue) : payments[0] && nav.payment(payments[0].id))}>
+          <span className="eyebrow">{t('customer.journey.screen.payment')}</span>
+          {paid.length > 0 && <span className="pay-line ok">✓ {t('customer.journey.screen.paid_n', { n: paid.length })}</span>}
+          {waiting.length > 0 && <span className="pay-line wait">⏳ {t('customer.journey.screen.waiting_n', { n: waiting.length })}</span>}
+          {firstDue && (
+            <span className="pay-line due">
+              ! {t(firstDueDate && new Date(firstDueDate) < now ? 'customer.journey.screen.late_n' : 'customer.journey.screen.due_n', { n: due.length, when: firstDueDate ? dayInline(firstDueDate, now) : '' }).trim()}
+              <b>{rupees(firstDue.amount)}</b>
+            </span>
+          )}
+          {payments.length === 0 && <span className="small">{t('customer.journey.screen.nothing_due')}</span>}
+        </button>
+      </div>
+      {people.length > 1 && (
+        <section className="stack tight">
+          <button className="link-btn" aria-expanded={allPeople} data-all-people onClick={() => setAllPeople(!allPeople)}>
+            {allPeople ? t('customer.journey.screen.fewer_people') : t('customer.journey.screen.more_people', { n: people.length })}
+          </button>
+          {allPeople && (
+            <div className="who-cards">
+              {people.map((p) => (
+                <div key={p.id} className="who">
+                  <button className="row grow" style={{ background: 'none', border: 0, padding: 0, textAlign: 'left' }} onClick={() => nav.vendor(p.id)}>
+                    <Avatar id={p.id} name={p.name} role={p.role} size={40} />
+                    <span className="grow stack tight" style={{ gap: 1 }}>
+                      <span className="item-title">{p.name}</span>
+                      <span className="small" style={{ color: 'var(--blue)', fontWeight: 650 }}>{roleLabel(p)}</span>
+                    </span>
+                  </button>
+                  <button className="call-btn" data-call={p.id} onClick={() => nav.vendor(p.id, 'call')}>
+                    <Icon name="phone" size={16} />
+                    {t('customer.team.call')}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
 
@@ -414,78 +482,162 @@ export function StageSheet({
             const status = project.roadmap_progress[step.id] ?? 'upcoming'
             const task = tasks.find((x) => x.step_id === step.id && x.rework_of === null)
             const sub = task ? subtaskCount([task]) : { done: 0, total: 0 }
-            const word = status === 'done' ? 'done' : status === 'current' ? 'now' : status === 'blocked' ? 'blocked' : 'next'
             return (
-              <button
-                key={step.id}
-                className="item"
-                disabled={!task}
-                onClick={() => task && go(() => nav.openTask(task.id))}
-              >
+              <button key={step.id} className={`item step-${status}`} data-step={step.id} disabled={!task} onClick={() => task && nav.openTask(task.id)}>
                 <span className={`mark ${status}`}>{status === 'done' ? <Icon name="check" size={14} /> : status === 'blocked' ? '!' : null}</span>
-                <span className="grow stack tight" style={{ gap: 2 }}>
-                  <span className={status === 'current' ? 'item-title' : ''} style={{ fontWeight: status === 'current' ? 700 : 550 }}>{lt(step.title)}</span>
+                <span className="grow stack tight" style={{ gap: 1 }}>
+                  <span className="step-name">{lt(step.title)}</span>
+                  {status === 'blocked' && <span className="tiny" style={{ color: 'var(--red-ink)' }}>{t('customer.journey.road.blocked')}</span>}
                   {sub.total > 0 && <span className="tiny">{t('customer.journey.subtasks', sub)}</span>}
                 </span>
-                <span className={`chip ${word === 'now' ? 'current' : word === 'next' ? 'upcoming' : word}`}>{t(`customer.journey.road.${word}`)}</span>
               </button>
             )
           })}
         </div>
       </section>
 
-      {mine.length > 0 && (
+      {(mine.length > 0 || missing.length > 0 || working) && (
         <section className="action-today" data-stage-action>
           <div className="section-title" style={{ marginBottom: 0 }}>
-            <Icon name="alert" size={18} />
+            <span className="emoji" aria-hidden="true">⚠️</span>
             <h2>{t('customer.journey.road.action_today')}</h2>
           </div>
           {mine.map((task) => {
-            const due = dueLabel(task.when.due, now)
+            const pay = task.kind === 'payment' ? project.payments.find((p) => p.task_id === task.id) : undefined
+            const sent = pay ? pay.status !== 'pending' : task.state === 'awaiting_review'
+            const dueText = dueLabel(task.when.due, now)
+            const sub = sent
+              ? pay
+                ? t('customer.journey.screen.waiting_confirm', { name: payeeName(pay) })
+                : t('customer.journey.screen.waiting_check')
+              : [dueText.text, pay ? rupees(pay.amount) : null].filter(Boolean).join(' · ')
+            const micro = task.kind === 'payment' ? 'steps_pay' : task.kind === 'document' ? 'steps_doc' : task.kind === 'approval' || task.kind === 'choice' ? 'steps_approve' : 'steps_other'
             return (
-              <button key={task.id} className={`action-card ${due.tone === 'late' ? 'urgent' : ''}`} onClick={() => go(() => nav.openTask(task.id))}>
-                <span className="icon-tile"><Icon name={task.kind} size={20} /></span>
+              <button
+                key={task.id}
+                className={`todo-card ${sent ? 'done' : dueText.tone === 'late' ? 'urgent' : ''}`}
+                data-todo={task.id}
+                onClick={() => (pay ? (sent ? nav.payment(pay.id) : paying(pay)) : nav.openTask(task.id))}
+              >
+                <span className="box" aria-hidden="true">{sent && <Icon name="check" size={16} />}</span>
                 <span className="grow stack tight" style={{ gap: 2 }}>
                   <span className="action-title">{lt(task.title)}</span>
-                  <span className="small">{due.text}</span>
+                  <span className="small">{sub}</span>
+                  {!sent && <span className="micro">{t(`customer.journey.screen.${micro}`)}</span>}
                 </span>
-                <span className={`pill-btn ${due.tone === 'late' ? 'red' : 'amber'}`}>{t('customer.home.action.open')}</span>
+                <Icon name="next" size={18} />
               </button>
             )
           })}
+          {missing.map((paper) => (
+            <button key={paper.id} className={`todo-card ${paper.status === 'rejected' ? 'urgent' : ''}`} data-todo-paper={paper.id} onClick={() => setPaperId(paper.id)}>
+              <span className="box" aria-hidden="true" />
+              <span className="grow stack tight" style={{ gap: 2 }}>
+                <span className="action-title">{t('customer.journey.screen.upload_doc', { title: paper.title })}</span>
+                <span className="small">{t('customer.journey.screen.doc_hint')}</span>
+                <span className="micro">{t('customer.journey.screen.steps_doc')}</span>
+              </span>
+              <Icon name="next" size={18} />
+            </button>
+          ))}
+          {working && (
+            <button className={`todo-card ${photoToday ? 'done' : ''}`} data-todo-photo disabled={busy} onClick={() => void addPhoto()}>
+              <span className="box" aria-hidden="true">{photoToday && <Icon name="check" size={16} />}</span>
+              <span className="grow stack tight" style={{ gap: 2 }}>
+                <span className="action-title">{t('customer.journey.screen.photo_task')}</span>
+                <span className="small">{photoToday ? t('customer.journey.photo_added') : t('customer.journey.screen.photo_task_hint')}</span>
+                {!photoToday && <span className="micro">{t('customer.journey.screen.steps_doc')}</span>}
+              </span>
+              <Icon name="camera" size={18} />
+            </button>
+          )}
         </section>
       )}
 
       <section className="stack tight">
-        <div className="section-title">
+        <div className="section-title" style={{ marginBottom: 4 }}>
           <h2>{t('customer.journey.road.papers')}</h2>
           <span className="count">{papers.length}</span>
         </div>
-        {papers.length === 0 ? <p className="small">{t('customer.journey.papers_empty')}</p> : <PaperRows project={project} papers={papers} onOpen={setPaperId} />}
-        <Field label={t('customer.journey.paper_name')} hint={t('customer.journey.paper_name_hint')}>
-          <input value={paperName} onChange={(e) => setPaperName(e.target.value)} />
-        </Field>
-        <button className="btn outline" disabled={busy} onClick={() => void addPaper()}>
-          <Icon name="document" />
-          {t('customer.journey.add_paper')}
+        {papers.length === 0 ? (
+          <p className="small">{t('customer.journey.papers_empty')}</p>
+        ) : (
+          <div className="happening">
+            {papers.map((paper) => {
+              const look = paper.status === 'approved' ? 'done' : paper.status === 'rejected' ? 'blocked' : paper.status === 'pending_upload' ? 'upcoming' : 'current'
+              return (
+                <button key={paper.id} className="item" data-paper={paper.id} onClick={() => setPaperId(paper.id)}>
+                  <span className={`mark ${look}`}>{look === 'done' ? <Icon name="check" size={14} /> : look === 'blocked' ? '!' : null}</span>
+                  <span className="grow step-name">{paper.title}</span>
+                  {needsUpload(paper) ? (
+                    <span className="pill-btn soft" data-upload>{t('customer.journey.screen.upload')}</span>
+                  ) : (
+                    <PaperBadge paper={paper} />
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        )}
+        <button className="link-btn" aria-expanded={addingPaper} data-add-paper onClick={() => setAddingPaper(!addingPaper)}>
+          <Icon name="plus" size={16} />
+          {t('customer.journey.screen.add_paper_more')}
         </button>
+        {addingPaper && (
+          <div className="stack tight">
+            <Field label={t('customer.journey.paper_name')} hint={t('customer.journey.paper_name_hint')}>
+              <input value={paperName} onChange={(e) => setPaperName(e.target.value)} />
+            </Field>
+            <button className="btn outline" disabled={busy} onClick={() => void addPaper()}>
+              <Icon name="document" />
+              {t('customer.journey.add_paper')}
+            </button>
+          </div>
+        )}
       </section>
 
       <section className="stack tight">
-        <div className="section-title">
-          <h2>{t('customer.journey.photos')}</h2>
+        <div className="section-title" style={{ marginBottom: 4 }}>
+          <h2>{t('customer.journey.screen.progress_photos')}</h2>
           <span className="count">{photos.length}</span>
         </div>
-        {photos.length === 0 ? <p className="small">{t('customer.journey.photos_empty')}</p> : <PhotoGrid photos={photos} />}
-        <Field label={t('customer.journey.photo_caption')}>
-          <input value={caption} onChange={(e) => setCaption(e.target.value)} />
-        </Field>
-        <button className="btn outline" disabled={busy} onClick={() => void addPhoto()}>
+        {photos.length === 0 ? (
+          <p className="small">{t('customer.journey.photos_empty')}</p>
+        ) : (
+          <div className="photo-strip" data-photo-strip>
+            {photos.map((photo) => (
+              <figure key={photo.id} className="thumb">
+                {photo.path.startsWith('sample:') ? (
+                  <span className="thumb-img sample"><Art name={photo.path.slice('sample:'.length)} size={44} /></span>
+                ) : (
+                  <span className="thumb-img"><Photo path={photo.path} /></span>
+                )}
+                <figcaption>
+                  <span className="strong">{photoDay(photo.at, now)}</span>
+                  {photo.caption && <span className="tiny">{photo.caption}</span>}
+                </figcaption>
+              </figure>
+            ))}
+          </div>
+        )}
+        <input className="input" placeholder={t('customer.journey.screen.caption_ph')} aria-label={t('customer.journey.photo_caption')} value={caption} onChange={(e) => setCaption(e.target.value)} />
+        <button className="btn primary block" data-upload-photo disabled={busy} onClick={() => void addPhoto()}>
           <Icon name="camera" />
-          {t('customer.journey.add_photo')}
+          {t('customer.journey.screen.upload_btn')}
         </button>
       </section>
-    </Sheet>
+
+      <div className="sheet-actions">
+        <button className="btn outline sm" disabled={!prev} onClick={() => prev && onStage(prev.id)}>
+          <Icon name="back" size={18} />
+          {t('customer.journey.prev')}
+        </button>
+        <button className="btn outline sm" disabled={!next} onClick={() => next && onStage(next.id)}>
+          {t('customer.journey.next')}
+          <Icon name="next" size={18} />
+        </button>
+      </div>
+    </ScreenPage>
   )
 }
 

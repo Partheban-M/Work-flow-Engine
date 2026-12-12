@@ -17,7 +17,7 @@ const LANGS: Language[] = ['en', 'ta']
 
 const EMPTY: Preferences = { style: '', materials: [], priorities: [], contact_medium: 'whatsapp', language: 'en' }
 
-export function Me({ viewer, project, nav, onSwitch, textSize, onTextSize }: { viewer: Viewer; project: Project; nav: Nav; onSwitch: () => void; textSize: string; onTextSize: (size: string) => void }): ReactNode {
+export function Me({ viewer, project, nav, onSwitch, textSize, onTextSize, onSplash }: { viewer: Viewer; project: Project; nav: Nav; onSwitch: () => void; textSize: string; onTextSize: (size: string) => void; onSplash?: () => void }): ReactNode {
   const { data, dispatch } = useStore()
   const customer = viewer.customer
   const saved = data?.preferences[customer.id] ?? EMPTY
@@ -158,6 +158,7 @@ export function Me({ viewer, project, nav, onSwitch, textSize, onTextSize }: { v
                   </button>
                 ))}
               </div>
+              {onSplash && <button className="btn outline block" data-replay-splash onClick={onSplash}>{t('customer.splash.replay')}</button>}
               <button className="btn outline block" onClick={onSwitch}>{t('common.switch_person')}</button>
             </div>
           )}

@@ -18,6 +18,7 @@ import { Home } from './Home'
 import { Roadmap } from './Roadmap'
 import { Vendors } from './Vendors'
 import { Me } from './Me'
+import { Splash } from './Splash'
 import { TaskSheet } from './TaskSheet'
 import { CriticalPopups } from './Popups'
 import { BookingSheet, ChangeSheet } from './Sheets'
@@ -90,9 +91,12 @@ export function App(): ReactNode {
   const [paperOpen, setPaperOpen] = useState<string | null>(null)
   const [journeyView, setJourneyView] = useState<JourneyView>('map')
   const [assistant, setAssistant] = useState(false)
+  // the opening screen plays once when the app starts, and again from More > Settings
+  const [splash, setSplash] = useState(true)
+  const splashEl = splash ? <Splash onDone={() => setSplash(false)} /> : null
 
   if (loadError) return (<><LoadProblem error={loadError} /><Toasts /></>)
-  if (!data) return <div className="page center-page small">{t('common.loading')}</div>
+  if (!data) return <div className="app customer">{splashEl}<div className="page center-page small">{t('common.loading')}</div></div>
 
   const viewer = viewerOf(data, customerId, memberId)
   const project = viewer ? projectOf(data, viewer.customer.id) : undefined
@@ -114,6 +118,7 @@ export function App(): ReactNode {
             }}
           />
         </main>
+        {splashEl}
         <Toasts />
       </div>
     )
@@ -124,6 +129,7 @@ export function App(): ReactNode {
         <main className="screen">
           <Welcome onPick={pick} onNew={() => setCreating(true)} />
         </main>
+        {splashEl}
         <Toasts />
       </div>
     )
@@ -199,23 +205,25 @@ export function App(): ReactNode {
         {tab === 'home' && <Home viewer={viewer} project={project} nav={nav} />}
         {tab === 'roadmap' && <Roadmap project={project} viewer={viewer} nav={nav} trackId={trackId} onTrack={setTrackId} view={journeyView} onView={setJourneyView} />}
         {tab === 'vendors' && <Vendors project={project} nav={nav} />}
-        {tab === 'me' && <Me viewer={viewer} project={project} nav={nav} onSwitch={() => pick(null, null)} textSize={textSize} onTextSize={setTextSize} />}
+        {tab === 'me' && <Me viewer={viewer} project={project} nav={nav} onSwitch={() => pick(null, null)} textSize={textSize} onTextSize={setTextSize} onSplash={() => setSplash(true)} />}
       </main>
       <Tabbar tabs={tabs} current={tab} onChange={(id) => setTab(id as Tab)} />
+      {/* the stage screen sits under every sheet, so Back from a payment or paper returns to it */}
+      {stageOpen && <StageSheet project={project} viewer={viewer} stageId={stageOpen} onStage={setStageOpen} onClose={() => setStageOpen(null)} nav={nav} />}
       {task && <TaskSheet project={project} task={task} viewer={viewer} language={language} nav={nav} onClose={() => setTaskId(null)} />}
       {booking && <BookingSheet project={project} viewer={viewer} language={language} start={booking} onClose={() => setBooking(null)} />}
       {changing && <ChangeSheet project={project} viewer={viewer} language={language} onClose={() => setChanging(false)} />}
       {morePage === 'payments' && !payment && <PaymentsSheet project={project} onPay={nav.pay} onClose={() => setMorePage(null)} />}
       {morePage === 'papers' && <PapersSheet project={project} viewer={viewer} onClose={() => setMorePage(null)} />}
-      {payment && <PaymentFlowSheet project={project} payment={payment} viewer={viewer} onClose={() => setPaying(null)} />}
       {vendor && <TeamProfile key={`${vendor.id}-${JSON.stringify(vendorOpen?.focus)}`} partner={vendor} project={project} viewer={viewer} focus={vendorOpen?.focus ?? null} onClose={() => setVendorOpen(null)} />}
-      {stageOpen && <StageSheet project={project} viewer={viewer} stageId={stageOpen} onStage={setStageOpen} onClose={() => setStageOpen(null)} nav={nav} />}
+      {payment && <PaymentFlowSheet project={project} payment={payment} viewer={viewer} onClose={() => setPaying(null)} />}
       {paymentDetail && !payment && <PaymentDetailSheet project={project} payment={paymentDetail} onPay={nav.pay} onClose={() => setPaymentOpen(null)} />}
       {paper && <PaperSheet project={project} paper={paper} viewer={viewer} onClose={() => setPaperOpen(null)} />}
       {inbox && <UpdatesSheet kind="customer" id={viewer.id} start={inbox} onOpen={nav.follow} onClose={() => setInbox(null)} />}
       {!sheetOpen && <AssistantButton onOpen={() => setAssistant(true)} />}
       {assistant && <AssistantSheet project={project} viewer={viewer} language={language} onGo={goTo} onClose={() => setAssistant(false)} />}
       {!sheetOpen && <CriticalPopups notifications={unread(data, 'customer', viewer.id, 'critical')} nav={nav} />}
+      {splashEl}
       <Toasts />
     </div>
   )

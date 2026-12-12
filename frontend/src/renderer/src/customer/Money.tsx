@@ -1,6 +1,6 @@
 // Payments (pending, waiting, history, the 3-step "log a payment" flow) and
 // My Papers (papers by category, details, upload). Both open from the More tab.
-import { Fragment, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { DocumentCategory, Payment, PaymentMode, Project, ProjectDocument, WorkflowData } from '@shared/types'
 import { DOCUMENT_CATEGORIES, PAYMENT_MODES } from '@shared/types'
 import { lt, t } from '@shared/strings'
@@ -14,11 +14,19 @@ import { Field, PickOne, Photo, Sheet } from '@ui/kit'
 import { Icon } from '@ui/icons'
 import { Art } from '@ui/art'
 import { dayName, dueLabel } from '@ui/format'
+import { payeeFor } from '@shared/engine/actions'
+import { ScreenPage } from './ScreenPage'
+import { roleLabel } from './Team'
 
 // ---------------------------------------------------------------- shared bits
 
 export function money(amount: number | null): string {
   return amount === null ? t('customer.money.amount_none') : t('customer.money.amount_sample', { amount: amount.toLocaleString('en-IN') })
+}
+
+/** Short form for big numbers on cards: ₹50,000. */
+export function rupees(amount: number | null): string {
+  return amount === null ? t('customer.money.amount_none') : `₹${amount.toLocaleString('en-IN')}`
 }
 
 // green = done, blue = with someone else now, amber = waiting on the customer or for cash, red = sent back
@@ -201,30 +209,82 @@ export function PaymentDetailSheet({ project, payment, onPay, onClose }: { proje
   )
 }
 
-/** Log a payment in 3 steps: how it was paid, the proof, then check and submit. */
+const longDay = new Intl.DateTimeFormat('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })
+const dayMonth = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'long' })
+// how the proof "upload" moves; the file is already copied, this only shows it is on its way
+const UPLOAD_STEPS = [14, 31, 47, 62, 74, 83, 89, 95, 100]
+
+/** "Tomorrow, 11 December", or "Thursday, 18 December" further out. */
+function dueDay(iso: string, now: Date): string {
+  const name = dayName(iso, now)
+  return /\d/.test(name) ? longDay.format(new Date(iso)) : `${name}, ${dayMonth.format(new Date(iso))}`
+}
+
+/**
+ * Pay a step: the amount and who gets it, then 1 how it was paid, 2 a photo of the
+ * payment, 3 Send. Sending records it in the data file (the receiver confirms it in the
+ * partner app) and shows a green tick.
+ */
 export function PaymentFlowSheet({ project, payment, viewer, onClose }: { project: Project; payment: Payment; viewer: Viewer; onClose: () => void }): ReactNode {
-  const { data, dispatch, toast } = useStore()
-  const [step, setStep] = useState<1 | 2 | 3>(1)
+  const { data, dispatch, now, toast } = useStore()
   const [mode, setMode] = useState<PaymentMode | ''>('')
   const [reference, setReference] = useState('')
   const [note, setNote] = useState('')
   const [proof, setProof] = useState<{ path: string; name: string } | null>(null)
+  const [upload, setUpload] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
+  const [sent, setSent] = useState<{ cash: boolean; name: string } | null>(null)
+
+  useEffect(() => {
+    if (upload === null || upload >= 100) return
+    const timer = window.setTimeout(() => setUpload(UPLOAD_STEPS.find((n) => n > upload) ?? 100), 130)
+    return () => window.clearTimeout(timer)
+  }, [upload])
+
   if (!data) return null
 
-  const stepOneOk = mode !== '' && (mode !== 'cheque' || reference.trim() !== '')
-  const stepTwoOk = mode === 'cash' || proof !== null
+  if (sent) {
+    return (
+      <div className="screen-page pay-done" role="dialog" aria-modal="true" aria-label={t('customer.money.sent_title')} data-pay-success>
+        <span className="big-tick" aria-hidden="true">
+          <svg viewBox="0 0 52 52" width="64" height="64" fill="none" stroke="#fff" strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round"><path d="M14 27l8 8 16-18" /></svg>
+        </span>
+        <h1>{t('customer.money.sent_title')}</h1>
+        <p className="small">
+          {sent.cash
+            ? t('customer.money.sent_cash', { name: sent.name || t(`role.${payment.payee_role}`), amount: rupees(payment.amount) })
+            : t('customer.money.sent_proof', { amount: rupees(payment.amount) })}
+        </p>
+        <button className="btn primary block" data-done onClick={onClose}>{t('customer.money.sent_done')}</button>
+      </div>
+    )
+  }
+
+  const payeeId = payeeFor(data, project, payment)
+  const payee = payeeId ? data.partners.find((p) => p.id === payeeId) : undefined
+  const toLine = payee
+    ? t('customer.money.to_line_role', { name: payee.name, role: roleLabel(payee).toLowerCase() })
+    : payeeId
+      ? t('customer.money.to_line', { name: partnerName(data, payeeId) })
+      : t('customer.money.to_role', { role: t(`role.${payment.payee_role}`).toLowerCase() })
+  const due = paymentDue(project, payment)
+  const uploading = upload !== null && upload < 100
+  const methodOk = mode !== '' && (mode !== 'cheque' || reference.trim() !== '')
+  const photoOk = mode === 'cash' || proof !== null
+  const ready = methodOk && photoOk && !uploading && !busy
+  const missing = !mode ? 'need_method' : !methodOk ? 'need_cheque' : !photoOk ? 'need_photo' : null
 
   const pick = async (kind: 'photo' | 'file'): Promise<void> => {
     if (kind === 'photo') {
       const path = await port.pickPhoto()
-      if (path) setProof({ path, name: path.slice('attachments/'.length) })
-      else toast(t('customer.journey.no_file_picked'))
+      if (!path) return toast(t('customer.journey.no_file_picked'))
+      setProof({ path, name: path.slice('attachments/'.length) })
     } else {
       const file = await port.pickDocument()
-      if (file) setProof(file)
-      else toast(t('customer.journey.no_file_picked'))
+      if (!file) return toast(t('customer.journey.no_file_picked'))
+      setProof(file)
     }
+    setUpload(0)
   }
   const submit = async (): Promise<void> => {
     if (!mode) return
@@ -242,101 +302,92 @@ export function PaymentFlowSheet({ project, payment, viewer, onClose }: { projec
     setBusy(false)
     if (!result.ok) return
     const saved = result.data.projects.find((p) => p.id === project.id)?.payments.find((p) => p.id === payment.id)
-    const payee = saved?.payee_id ? partnerName(result.data, saved.payee_id) : ''
-    toast(mode === 'cash' ? t('customer.money.submitted_cash', { name: payee }) : t('customer.money.submitted'))
-    onClose()
+    setSent({ cash: mode === 'cash', name: saved?.payee_id ? partnerName(result.data, saved.payee_id) : '' })
   }
 
   return (
-    <Sheet title={t('customer.money.pay_title')} onClose={onClose}>
-      <div className="pay-amount">
-        <b>{money(payment.amount)}</b>
-        <span className="strong">{lt(payment.title)}</span>
-        {payment.payee_id && <span className="small">{t('customer.money.to_name', { name: partnerName(data, payment.payee_id) })}</span>}
+    <ScreenPage label={lt(payment.title)} title={lt(payment.title)} onBack={onClose} className="pay-screen">
+      <div className="pay-hero" data-pay-summary>
+        <span className="row" style={{ gap: 8 }}>
+          <b className="grow">{rupees(payment.amount)}</b>
+          <span className="chip demo">{t('customer.journey.sample')}</span>
+        </span>
+        <span className="strong">{toLine}</span>
+        {due && <span className="small">{t('customer.money.due_line', { day: dueDay(due, now) })}</span>}
       </div>
-      <ol className="stepper" aria-label={t('customer.money.step', { n: step })} data-stepper>
-        {[1, 2, 3].map((n) => (
-          <Fragment key={n}>
-            {n > 1 && <span className={`line ${n <= step ? 'done' : ''}`} aria-hidden="true" />}
-            <li className={`s ${n < step ? 'done' : n === step ? 'current' : ''}`} aria-current={n === step ? 'step' : undefined}>
-              <i>{n < step ? '✓' : n}</i>
-              {t(`customer.money.step_titles.${n}`)}
-            </li>
-          </Fragment>
-        ))}
-      </ol>
 
-      {step === 1 && (
-        <div className="stack">
-          <span className="strong">{t('customer.money.how_paid')}</span>
-          <div className="stack tight" style={{ gap: 8 }} role="radiogroup">
-            {PAYMENT_MODES.map((m) => (
-              <button key={m} type="button" className="method" aria-pressed={mode === m} data-mode={m} onClick={() => setMode(m)}>
-                <span className={`icon-tile ${m === 'upi' ? 'blue' : m === 'cash' ? 'green' : 'violet'}`}><Icon name={m === 'cheque' ? 'document' : 'payment'} size={22} /></span>
-                <span className="grow stack tight" style={{ gap: 1 }}>
-                  <span className="item-title">{t(`customer.money.modes.${m}`)}</span>
-                  <span className="small">{t(`customer.money.mode_hints.${m}`)}</span>
-                </span>
-                <span className="radio" aria-hidden="true" />
-              </button>
-            ))}
-          </div>
-          {mode && (
-            <Field label={t(`customer.money.ref_${mode}`)}>
-              <input value={reference} onChange={(e) => setReference(e.target.value)} />
-            </Field>
-          )}
-          <Field label={t('customer.money.note_label')}>
-            <input value={note} onChange={(e) => setNote(e.target.value)} />
+      <section className="pay-step" data-pay-step="1">
+        <h2>{t('customer.money.step1')}</h2>
+        <div className="stack tight" style={{ gap: 8 }} role="radiogroup" aria-label={t('customer.money.how_paid')}>
+          {PAYMENT_MODES.map((m) => (
+            <button key={m} type="button" role="radio" className="method" aria-checked={mode === m} aria-pressed={mode === m} data-mode={m} onClick={() => setMode(m)}>
+              <span className={`icon-tile ${m === 'upi' ? 'blue' : m === 'cash' ? 'green' : 'violet'}`}><Icon name={m === 'cheque' ? 'document' : 'payment'} size={22} /></span>
+              <span className="grow stack tight" style={{ gap: 1 }}>
+                <span className="item-title">{t(`customer.money.modes.${m}`)}</span>
+                <span className="small">{t(`customer.money.mode_hints.${m}`)}</span>
+              </span>
+              <span className="radio" aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+        {mode && (
+          <Field label={t(`customer.money.ref_${mode}`)}>
+            <input value={reference} onChange={(e) => setReference(e.target.value)} />
           </Field>
-          {mode === 'cash' && <p className="small">{t('customer.money.cash_hint')}</p>}
-          <button className="btn primary block" disabled={!stepOneOk} onClick={() => setStep(2)}>{t('customer.money.next')}</button>
-        </div>
-      )}
+        )}
+        {mode === 'cash' && <p className="small">{t('customer.money.cash_hint')}</p>}
+      </section>
 
-      {step === 2 && mode && (
-        <div className="stack">
-          <p className="small">{t(`customer.money.proof_hint_${mode}`)}</p>
-          {proof ? (
-            <div className="stack tight">
-              <FilePreview path={proof.path} name={proof.name} />
-              <span className="small">{t('customer.money.proof_chosen', { name: proof.name })}</span>
-              <button className="btn quiet sm" onClick={() => setProof(null)}>{t('customer.money.remove_proof')}</button>
-            </div>
-          ) : (
-            <div className="dropzone" data-dropzone>
-              <span className="icon-tile blue" style={{ width: 48, height: 48, borderRadius: 14 }}><Icon name="camera" size={26} /></span>
-              <span className="strong">{t('customer.money.drop_title')}</span>
-              <span className="small">{t(mode === 'cash' ? 'customer.money.drop_hint_cash' : 'customer.money.drop_hint')}</span>
-              <div className="row wrap">
-                <button className="btn primary sm" onClick={() => void pick('photo')}><Icon name="camera" size={18} />{t('customer.money.add_photo')}</button>
-                <button className="btn outline sm" onClick={() => void pick('file')}><Icon name="document" size={18} />{t('customer.money.add_file')}</button>
+      <section className="pay-step" data-pay-step="2">
+        <h2>{t(mode === 'cash' ? 'customer.money.step2_cash' : 'customer.money.step2')}</h2>
+        {proof ? (
+          <div className="proof-card" data-proof>
+            <FilePreview path={proof.path} name={proof.name} />
+            {uploading ? (
+              <div className="stack tight" style={{ gap: 4 }} data-uploading>
+                <span className="small strong">{t('customer.money.uploading', { n: upload ?? 0 })}</span>
+                <span className="progress"><i style={{ width: `${upload ?? 0}%` }} /></span>
               </div>
-            </div>
-          )}
-          <div className="sheet-actions">
-            <button className="btn outline" onClick={() => setStep(1)}>{t('customer.money.back')}</button>
-            <button className="btn primary" disabled={!stepTwoOk} onClick={() => setStep(3)}>{t('customer.money.next')}</button>
+            ) : (
+              <div className="row" style={{ gap: 8 }}>
+                <span className="ok-line grow"><Icon name="check" size={16} />{t('customer.money.uploaded')}</span>
+                <button className="btn quiet sm" onClick={() => { setProof(null); setUpload(null) }}>{t('customer.money.change_proof')}</button>
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        ) : (
+          <>
+            <button type="button" className="dropzone" data-dropzone onClick={() => void pick('photo')}>
+              <span className="icon-tile blue" style={{ width: 52, height: 52, borderRadius: 16 }}><Icon name="camera" size={28} /></span>
+              <span className="strong">📷 {t('customer.money.tap_photo')}</span>
+              <span className="small">{t(mode === 'cash' ? 'customer.money.drop_hint_cash' : 'customer.money.drop_hint')}</span>
+            </button>
+            <button className="link-btn center" onClick={() => void pick('file')}>{t('customer.money.or_file')}</button>
+          </>
+        )}
+        <Field label={t('customer.money.note_label')}>
+          <input value={note} onChange={(e) => setNote(e.target.value)} />
+        </Field>
+      </section>
 
-      {step === 3 && mode && (
-        <div className="stack">
-          <dl className="facts pay-summary">
-            <dt>{t('customer.money.amount')}</dt><dd>{money(payment.amount)}</dd>
-            <dt>{t('customer.money.mode')}</dt><dd>{t(`customer.money.modes.${mode}`)}</dd>
-            {reference && (<><dt>{t('customer.money.reference')}</dt><dd>{reference}</dd></>)}
-            {note && (<><dt>{t('customer.money.note')}</dt><dd>{note}</dd></>)}
-            <dt>{t('customer.money.proof')}</dt><dd>{proof ? proof.name : t('customer.money.no_proof')}</dd>
-            <dt>{t('customer.money.status.pending')}</dt>
-            <dd>{t(`customer.money.status.${mode === 'cash' ? 'awaiting_vendor_confirmation' : 'proof_uploaded'}`)}</dd>
-          </dl>
-          <button className="btn primary block" data-send disabled={busy} onClick={() => void submit()}><Icon name="send" />{t('customer.money.submit')}</button>
-          <button className="btn quiet block" onClick={() => setStep(2)}>{t('customer.money.back')}</button>
-        </div>
-      )}
-    </Sheet>
+      <section className="pay-step" data-pay-step="3">
+        <button className="btn primary block send-btn" data-send disabled={!ready} aria-busy={busy} onClick={() => void submit()}>
+          {busy ? (
+            <>
+              <span className="spinner" aria-hidden="true" />
+              {t('customer.money.sending')}
+            </>
+          ) : (
+            <>
+              {t('customer.money.send_btn')}
+              <Icon name="next" size={20} />
+            </>
+          )}
+        </button>
+        {missing && !busy && <p className="tiny center-text">{t(`customer.money.${missing}`)}</p>}
+        <p className="tiny center-text">{t('customer.money.demo')}</p>
+      </section>
+    </ScreenPage>
   )
 }
 

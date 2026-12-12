@@ -9,7 +9,8 @@ import { Art } from '@ui/art'
 import { Avatar } from '@ui/people'
 import type { Nav } from './App'
 import { Segments, personOn, trackLine } from './Tracks'
-import { GalleryView, StageRoad, StageSheet, SummaryStrip, TodayTodos, WeeklyCard, type JourneyView } from './Journey'
+import { GalleryView, StageRoad, SummaryStrip, TodayTodos, WeeklyCard, type JourneyView } from './Journey'
+import { JourneyMap } from './JourneyMap'
 
 const PAD = 58 // space left and right of the road
 const ROW = 164 // distance between two rows of the road
@@ -80,7 +81,6 @@ export function Roadmap({
   const [ownView, setOwnView] = useState<JourneyView>('map')
   const view = shownView ?? ownView
   const setView = onView ?? setOwnView
-  const [stageId, setStageId] = useState<string | null>(null)
   const [everyStep, setEveryStep] = useState(false)
   // "stages" and "progress" (from the assistant) open the roadmap at that part
   useEffect(() => {
@@ -98,24 +98,40 @@ export function Roadmap({
   const tab = view === 'gallery' ? 'gallery' : 'map'
 
   return (
-    <div className="page">
+    <div className="page journey">
       <header className="stack tight" style={{ gap: 2 }}>
-        <h1 className="display">{t('customer.tabs.roadmap')}</h1>
+        <div className="journey-head">
+          <h1 className="display grow">{t('customer.tabs.roadmap')}</h1>
+          <div className="seg pill" role="tablist" aria-label={t('customer.tabs.roadmap')}>
+            {(['map', 'gallery'] as const).map((v) => (
+              <button key={v} role="tab" aria-selected={tab === v} data-journey-view={v} onClick={() => setView(v)}>{t(`customer.journey.switch.${v}`)}</button>
+            ))}
+          </div>
+        </div>
         <span className="small">{lt(journey.title)}</span>
       </header>
 
-      <SummaryStrip project={project} />
-      <div className="seg pill" role="tablist" aria-label={t('customer.tabs.roadmap')}>
-        {(['map', 'gallery'] as const).map((v) => (
-          <button key={v} role="tab" aria-selected={tab === v} data-journey-view={v} onClick={() => setView(v)}>{t(`customer.journey.switch.${v}`)}</button>
-        ))}
-      </div>
-
-      {stageId && <StageSheet project={project} viewer={viewer} stageId={stageId} onStage={setStageId} onClose={() => setStageId(null)} nav={nav} />}
-      {tab === 'gallery' && <GalleryView project={project} />}
+      {tab === 'gallery' && (
+        <>
+          <SummaryStrip project={project} />
+          <GalleryView project={project} />
+        </>
+      )}
 
       {tab === 'map' && (
         <>
+          {tracks.length > 1 && (
+            <div className="track-chips" role="tablist" aria-label={t('customer.tracks.together', { n: tracks.length })}>
+              {tracks.map((track) => (
+                <button key={track.id} role="tab" aria-selected={track.id === selected.id} data-track={track.id} onClick={() => onTrack(track.id)}>
+                  <Art name={track.art} size={24} />
+                  {lt(track.title)}
+                  <small>{t('customer.tracks.count', { done: track.done, total: track.total })}</small>
+                </button>
+              ))}
+            </div>
+          )}
+          <JourneyMap key={`map-${selected.id}`} project={project} trackId={selected.id} onOpen={nav.stage} onList={() => document.querySelector('[data-stage-road]')?.scrollIntoView({ block: 'start', behavior: 'smooth' })} />
           {tracks.length > 1 && (
             <div className="lanes">
               {tracks.map((track) => (
@@ -123,8 +139,11 @@ export function Roadmap({
               ))}
             </div>
           )}
-          <p className="small">{t('customer.journey.road.tap')}</p>
-          <StageRoad key={selected.id} project={project} trackId={selected.id} onOpen={setStageId} />
+          <section className="stack tight">
+            <div className="section-title" style={{ marginBottom: 0 }}><h2>{t('customer.journey.map.list')}</h2></div>
+            <p className="small">{t('customer.journey.road.tap')}</p>
+            <StageRoad key={selected.id} project={project} trackId={selected.id} onOpen={nav.stage} />
+          </section>
           <TodayTodos project={project} viewer={viewer} nav={nav} />
           <WeeklyCard project={project} />
 

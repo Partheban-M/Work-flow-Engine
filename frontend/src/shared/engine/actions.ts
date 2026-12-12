@@ -141,7 +141,7 @@ export function pendingPaper(stageId: string, stepId: string | null, title: stri
 }
 
 /** Who receives a payment: the partner working that stage in the payee's role, else anyone in that role on the project, else the first one. */
-function payeeFor(data: WorkflowData, project: Project, payment: Payment): string | null {
+export function payeeFor(data: WorkflowData, project: Project, payment: Payment): string | null {
   if (payment.payee_id) return payment.payee_id
   const role = payment.payee_role
   const onStage = project.tasks.find((x) => x.stage_id === payment.stage_id && x.actor_role === role && x.who.assignee_id)
