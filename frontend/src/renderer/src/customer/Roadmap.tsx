@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Project, RoadmapStatus, Stage, StepKind } from '@shared/types'
 import { lt, t } from '@shared/strings'
-import { journeyFor, trackSummaries, type TrackSummary } from '@shared/engine/selectors'
+import { journeyFor, trackSummaries, type TrackSummary, type Viewer } from '@shared/engine/selectors'
 import { primaryTask } from '@shared/engine/util'
 import { useStore } from '../store'
 import { Icon } from '@ui/icons'
@@ -9,6 +9,8 @@ import { Art } from '@ui/art'
 import { Avatar } from '@ui/people'
 import type { Nav } from './App'
 import { Segments, personOn, trackLine } from './Tracks'
+import { PickOne } from '@ui/kit'
+import { CurrentStageCard, GalleryView, JOURNEY_VIEWS, ProgressView, StageList, StageSheet, StageStrip, TodayTodos, type JourneyView } from './Journey'
 
 const PAD = 58 // space left and right of the road
 const ROW = 164 // distance between two rows of the road
@@ -58,9 +60,23 @@ function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] 
  * tracks sit on top as cards and one road is open below; on a wide window all
  * roads run side by side.
  */
-export function Roadmap({ project, nav, trackId, onTrack }: { project: Project; nav: Nav; trackId: string | null; onTrack: (id: string) => void }): ReactNode {
+export function Roadmap({
+  project,
+  viewer,
+  nav,
+  trackId,
+  onTrack
+}: {
+  project: Project
+  viewer: Viewer
+  nav: Nav
+  trackId: string | null
+  onTrack: (id: string) => void
+}): ReactNode {
   const { data } = useStore()
   const [page, pageWidth] = useWidth<HTMLDivElement>()
+  const [view, setView] = useState<JourneyView>('map')
+  const [stageId, setStageId] = useState<string | null>(null)
   const journey = data ? journeyFor(data, project) : undefined
   if (!data || !journey) return null
 
@@ -75,6 +91,21 @@ export function Roadmap({ project, nav, trackId, onTrack }: { project: Project; 
     <div className="page wide" ref={page}>
       <header className="stack tight">
         <h1 className="display">{lt(journey.title)}</h1>
+      </header>
+
+      <CurrentStageCard project={project} onOpen={setStageId} />
+      <PickOne<JourneyView> options={JOURNEY_VIEWS} value={view} onChange={setView} labelOf={(v) => t(`customer.journey.views.${v}`)} />
+
+      {view === 'stages' && <StageList project={project} onOpen={setStageId} />}
+      {view === 'progress' && <ProgressView project={project} onOpen={setStageId} />}
+      {view === 'gallery' && <GalleryView project={project} />}
+      {stageId && <StageSheet project={project} viewer={viewer} stageId={stageId} onStage={setStageId} onClose={() => setStageId(null)} nav={nav} />}
+
+      {view === 'map' && (
+      <>
+      <TodayTodos project={project} viewer={viewer} nav={nav} />
+      <StageStrip project={project} onOpen={setStageId} />
+      <header className="stack tight">
         <div className="row wrap" style={{ gap: 8 }}>
           {tracks.length > 1 && <span className="strong">{t('customer.tracks.together', { n: tracks.length })}</span>}
           <span className="chip demo">{t('common.demo_tag')}</span>
@@ -107,6 +138,8 @@ export function Roadmap({ project, nav, trackId, onTrack }: { project: Project; 
           <p className="small">{t('customer.roadmap.hint')}</p>
           <TrackRoad key={selected.id} project={project} stages={selected.stages} nav={nav} focus />
         </>
+      )}
+      </>
       )}
     </div>
   )

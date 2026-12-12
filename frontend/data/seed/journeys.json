@@ -215,7 +215,15 @@
             "depends_on": [
               "agr_advance"
             ],
-            "skill": "site_work"
+            "skill": "site_work",
+            "subtasks": [
+              {
+                "en": "Clear bushes and level the plot"
+              },
+              {
+                "en": "Mark the house outline with lime"
+              }
+            ]
           },
           {
             "id": "fnd_payment",
@@ -227,7 +235,18 @@
             "depends_on": [
               "agr_advance"
             ],
-            "due_in_days": 3
+            "due_in_days": 3,
+            "subtasks": [
+              {
+                "en": "Check the amount with your coordinator"
+              },
+              {
+                "en": "Pay the contractor"
+              },
+              {
+                "en": "Keep the receipt"
+              }
+            ]
           },
           {
             "id": "fnd_materials",
@@ -239,7 +258,18 @@
             "depends_on": [
               "agr_advance"
             ],
-            "category": "building_materials"
+            "category": "building_materials",
+            "subtasks": [
+              {
+                "en": "Cement delivered"
+              },
+              {
+                "en": "Steel rods delivered"
+              },
+              {
+                "en": "Sand and jelly delivered"
+              }
+            ]
           },
           {
             "id": "fnd_work",
@@ -255,6 +285,23 @@
             "skill": "masonry",
             "addons": [
               "building_materials"
+            ],
+            "subtasks": [
+              {
+                "en": "Dig the footing pits"
+              },
+              {
+                "en": "Lay the PCC bed"
+              },
+              {
+                "en": "Tie the footing steel"
+              },
+              {
+                "en": "Pour the footing concrete"
+              },
+              {
+                "en": "Build the plinth beam"
+              }
             ]
           },
           {
@@ -280,6 +327,17 @@
               {
                 "en": "Site left clean and safe"
               }
+            ],
+            "subtasks": [
+              {
+                "en": "Footing size checked"
+              },
+              {
+                "en": "Steel spacing checked"
+              },
+              {
+                "en": "Concrete curing checked"
+              }
             ]
           }
         ],
@@ -301,7 +359,15 @@
             "depends_on": [
               "fnd_clearing"
             ],
-            "skill": "residential_design"
+            "skill": "residential_design",
+            "subtasks": [
+              {
+                "en": "Walk the site with the architect"
+              },
+              {
+                "en": "Agree the wall and column positions"
+              }
+            ]
           },
           {
             "id": "str_approve_list",
@@ -317,6 +383,17 @@
             "addons": [
               "architect",
               "building_materials"
+            ],
+            "subtasks": [
+              {
+                "en": "Read the material list"
+              },
+              {
+                "en": "Check brand and quantity of cement and steel"
+              },
+              {
+                "en": "Approve or ask for a change"
+              }
             ]
           },
           {
@@ -329,7 +406,18 @@
             "depends_on": [
               "str_approve_list"
             ],
-            "category": "building_materials"
+            "category": "building_materials",
+            "subtasks": [
+              {
+                "en": "Bricks delivered"
+              },
+              {
+                "en": "Cement delivered"
+              },
+              {
+                "en": "Steel rods delivered"
+              }
+            ]
           },
           {
             "id": "str_work",
@@ -345,6 +433,23 @@
             "skill": "masonry",
             "addons": [
               "building_materials"
+            ],
+            "subtasks": [
+              {
+                "en": "Columns up to lintel"
+              },
+              {
+                "en": "Brick walls"
+              },
+              {
+                "en": "Lintel and sunshades"
+              },
+              {
+                "en": "Roof slab poured"
+              },
+              {
+                "en": "Slab curing for 14 days"
+              }
             ]
           },
           {
@@ -440,7 +545,18 @@
             "addons": [
               "tiles_sanitary"
             ],
-            "library": "flooring"
+            "library": "flooring",
+            "subtasks": [
+              {
+                "en": "See tile samples"
+              },
+              {
+                "en": "Shortlist two or three"
+              },
+              {
+                "en": "Pick one"
+              }
+            ]
           },
           {
             "id": "fin_services",
@@ -608,6 +724,17 @@
             "actor_role": "coordinator",
             "depends_on": [
               "fin_inspection"
+            ],
+            "subtasks": [
+              {
+                "en": "Check every room"
+              },
+              {
+                "en": "Note anything to fix"
+              },
+              {
+                "en": "Collect keys and papers"
+              }
             ]
           },
           {

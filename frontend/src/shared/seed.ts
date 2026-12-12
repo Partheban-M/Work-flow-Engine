@@ -192,6 +192,9 @@ export function buildSeed(now: string = new Date().toISOString()): WorkflowData 
     x.medium = x.actor_role === 'customer' ? 'whatsapp' : partners.find((p) => p.id === by)!.contact_medium
     x.history = [{ at, by, from: 'pending', to: 'done', note: 'Completed before the demo starts.' }]
   })
+  for (const x of project.tasks) {
+    if (x.state === 'done') for (const sub of x.subtasks) Object.assign(sub, { done: true, by: x.who.assignee_id, at: x.when.end })
+  }
 
   // Foundation work is going on today: Selvam's team, 9 to 11.
   const work = task('fnd_work')
@@ -210,6 +213,53 @@ export function buildSeed(now: string = new Date().toISOString()): WorkflowData 
     { at: addDays(now, -1), by: 'par_selvam', from: 'assigned', to: 'accepted' },
     { at: started, by: 'par_selvam', from: 'accepted', to: 'in_progress' }
   ]
+  // the first two parts of the foundation work are already ticked
+  work.subtasks.slice(0, 2).forEach((sub, i) => Object.assign(sub, { done: true, by: 'par_selvam', at: addDays(now, i - 2) }))
+
+  // Sample site photos and papers. "sample:<picture>" means there is no real file: the app shows a picture
+  // and a "Sample" tag in its place. Photos and papers the customer adds are real files in data/attachments.
+  const stageOf = (stepId: string): string => journey.stages.find((st) => st.steps.some((x) => x.id === stepId))!.id
+  const photo = (days: number, hour: number, stepId: string, caption: string, art: string, by: string): void => {
+    project.site_photos.push({
+      id: `pho_seed_${project.site_photos.length + 1}`,
+      stage_id: stageOf(stepId),
+      step_id: stepId,
+      task_id: task(stepId).id,
+      path: `sample:${art}`,
+      caption,
+      by,
+      at: atTime(addDays(now, days), hour)
+    })
+  }
+  photo(-35, 11, 'req_site_visit', 'The plot on the first site visit', 'home', 'par_arun')
+  photo(-27, 15, 'des_concept', 'Concept sketch of the house', 'architect', 'par_arun')
+  photo(-20, 12, 'pap_application', 'Plan approval papers filed', 'document', 'par_arun')
+  photo(-12, 10, 'fnd_clearing', 'Plot cleared and levelled', 'work', 'par_selvam')
+  photo(-8, 16, 'fnd_clearing', 'House outline marked with lime', 'work', 'par_selvam')
+  photo(-4, 11, 'fnd_materials', 'Cement and steel delivered', 'building_materials', 'par_murugan')
+  photo(-3, 14, 'fnd_materials', 'Sand and jelly at the site', 'supply', 'par_murugan')
+  photo(-1, 17, 'fnd_work', 'Footing pits dug', 'work', 'par_selvam')
+  photo(0, 9, 'fnd_work', 'PCC bed being laid', 'work', 'par_selvam')
+  photo(0, 10, 'fnd_work', 'Footing steel tied', 'building_materials', 'cus_karthik')
+
+  const paper = (days: number, stepId: string, title: string, fileName: string, category: 'stage' | 'approval', status: 'uploaded' | 'approved', by: string): void => {
+    project.documents.push({
+      id: `doc_seed_${project.documents.length + 1}`,
+      stage_id: stageOf(stepId),
+      step_id: stepId,
+      title,
+      category,
+      path: 'sample:document',
+      file_name: fileName,
+      status,
+      by,
+      at: atTime(addDays(now, days), 12)
+    })
+  }
+  paper(-30, 'pap_land_docs', 'Land documents (patta and chitta)', 'land_documents.pdf', 'stage', 'uploaded', 'cus_karthik')
+  paper(-22, 'loan_docs', 'Loan application papers', 'loan_application.pdf', 'stage', 'uploaded', 'cus_karthik')
+  paper(-19, 'pap_approval', 'Building plan approval', 'plan_approval.pdf', 'approval', 'approved', 'par_arun')
+  paper(-14, 'agr_sign', 'Signed construction agreement', 'agreement_signed.pdf', 'approval', 'approved', 'par_meena')
 
   // Let the engine open everything that is now unlocked.
   advance(data, now)

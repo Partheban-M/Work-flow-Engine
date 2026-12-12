@@ -117,7 +117,7 @@ export function App(): ReactNode {
       <SwatchDefs />
       <main className="screen" key={tab}>
         {tab === 'home' && <Home viewer={viewer} project={project} nav={nav} />}
-        {tab === 'roadmap' && <Roadmap project={project} nav={nav} trackId={trackId} onTrack={setTrackId} />}
+        {tab === 'roadmap' && <Roadmap project={project} viewer={viewer} nav={nav} trackId={trackId} onTrack={setTrackId} />}
         {tab === 'vendors' && <Vendors project={project} nav={nav} />}
         {tab === 'me' && <Me viewer={viewer} onSwitch={() => pick(null, null)} textSize={textSize} onTextSize={setTextSize} />}
       </main>

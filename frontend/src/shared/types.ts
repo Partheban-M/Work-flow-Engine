@@ -1,6 +1,6 @@
 // Shape of data/workflow_data.json. Pure types: no Electron, no DOM.
 
-export const FILE_VERSION = 2
+export const FILE_VERSION = 3
 
 export type Role = 'vendor' | 'architect' | 'labour' | 'quality_checker' | 'coordinator'
 export type ActorRole = Role | 'customer'
@@ -139,6 +139,8 @@ export interface Step {
   checklist?: LText[]
   /** demo value, to be validated */
   due_in_days?: number
+  /** small parts of the step that can be ticked one by one */
+  subtasks?: LText[]
 }
 
 export interface Stage {
@@ -229,6 +231,47 @@ export interface Task {
   result: TaskResult | null
   /** set when the customer asked a family member or friend to do this to-do */
   delegate: Delegation | null
+  /** copied from the step when the task is made; ticked one by one */
+  subtasks: Subtask[]
+}
+
+export interface Subtask {
+  id: string
+  title: LText
+  done: boolean
+  by: string | null
+  at: string | null
+}
+
+export type DocumentCategory = 'stage' | 'approval' | 'certificate' | 'report'
+export type DocumentStatus = 'uploaded' | 'approved' | 'rejected'
+
+/** A paper kept with the project. The file is a copy inside data/attachments. */
+export interface ProjectDocument {
+  id: string
+  stage_id: string
+  step_id: string | null
+  title: string
+  category: DocumentCategory
+  /** path inside data/ ("attachments/...") or "sample:<picture>" for demo rows without a file */
+  path: string
+  file_name: string
+  status: DocumentStatus
+  by: string
+  at: string
+}
+
+/** A photo of the site. Daily and weekly views and the monthly summary are worked out from `at`. */
+export interface SitePhoto {
+  id: string
+  stage_id: string
+  step_id: string | null
+  task_id: string | null
+  /** path inside data/ ("attachments/...") or "sample:<picture>" for demo rows without a file */
+  path: string
+  caption: string
+  by: string
+  at: string
 }
 
 export type AppointmentState = 'requested' | 'accepted' | 'declined' | 'proposed' | 'cancelled'
@@ -319,6 +362,10 @@ export interface Project {
   /** library items saved for a choice step, by step id */
   shortlists: Record<string, PickedItem[]>
   drafts: Draft[]
+  /** papers uploaded per stage */
+  documents: ProjectDocument[]
+  /** site photos, for the progress gallery */
+  site_photos: SitePhoto[]
   created_at: string
 }
 
@@ -489,6 +536,19 @@ export type Action =
     }
   | { type: 'catalogue.remove'; vendor_id: string; item_id: string }
   | { type: 'notification.read'; ids: string[] }
+  | { type: 'subtask.toggle'; project_id: string; task_id: string; subtask_id: string; by: string }
+  | {
+      type: 'document.add'
+      project_id: string
+      stage_id: string
+      step_id?: string | null
+      title: string
+      category?: DocumentCategory
+      path: string
+      file_name: string
+      by: string
+    }
+  | { type: 'photo.add'; project_id: string; stage_id: string; step_id?: string | null; path: string; caption?: string; by: string }
 
 /** What the UI gets back from dispatch(). Errors always carry a next step. */
 export type DispatchResult =
@@ -504,6 +564,10 @@ export interface DataPort {
   resetDemo(): Promise<DispatchResult>
   pickPhoto(): Promise<string | null>
   readPhoto(path: string): Promise<string | null>
+  /** copies a chosen paper (PDF, photo, Word, Excel) into data/attachments */
+  pickDocument(): Promise<{ path: string; name: string } | null>
+  /** opens an attached file with the computer's own app */
+  openFile(path: string): Promise<boolean>
   info(): Promise<{ dataPath: string }>
   /** the big sample product library (read-only, kept outside the workflow file) */
   getLibrary(): Promise<LibraryItem[]>

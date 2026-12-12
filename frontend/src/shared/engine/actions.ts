@@ -3,6 +3,7 @@
 import type {
   Action,
   Customer,
+  DocumentCategory,
   Decision,
   Journey,
   OnboardPartnerInput,
@@ -61,7 +62,8 @@ export function newTask(step: Journey['stages'][number]['steps'][number], stageI
     rework_of: null,
     decision: null,
     result: null,
-    delegate: null
+    delegate: null,
+    subtasks: (step.subtasks ?? []).map((title, i) => ({ id: `sub_${step.id}_${i + 1}`, title, done: false, by: null, at: null }))
   }
 }
 
@@ -86,8 +88,42 @@ export function createProject(customer: Customer, journey: Journey, siteAddress:
     connections: [],
     shortlists: {},
     drafts: [],
+    documents: [],
+    site_photos: [],
     created_at: now
   }
+}
+
+const DOCUMENT_CATEGORIES: DocumentCategory[] = ['stage', 'approval', 'certificate', 'report']
+
+/** A file the app copied into data/attachments. Nothing outside that folder is accepted. */
+function attachmentPath(value: unknown): string {
+  const path = text(value)
+  if (!/^attachments\/[A-Za-z0-9._-]+$/.test(path)) throw new EngineError('file_required')
+  return path
+}
+
+/** The customer, one of their family, or a partner. */
+function personOf(data: WorkflowData, project: Project, id: unknown): string {
+  const by = text(id)
+  const customer = data.customers.find((c) => c.id === project.customer_id)
+  if (by === project.customer_id || customer?.family.some((m) => m.id === by) || data.partners.some((p) => p.id === by)) return by
+  throw new EngineError('not_your_task')
+}
+
+/** Stage of the journey, and the step inside it when one is given. */
+function stageAndStep(data: WorkflowData, project: Project, stageId: unknown, stepId: unknown): { stage_id: string; step_id: string | null } {
+  const stage = journeyOf(data, project).stages.find((s) => s.id === stageId)
+  if (!stage) throw new EngineError('not_found')
+  const step = text(stepId)
+  if (step && !stage.steps.some((s) => s.id === step)) throw new EngineError('not_found')
+  return { stage_id: stage.id, step_id: step || null }
+}
+
+/** A photo sent as proof of work also goes to the progress gallery. */
+function keepSitePhoto(project: Project, task: Task, photo: string, caption: string, by: string, now: string): void {
+  if (!photo) return
+  project.site_photos.push({ id: newId('pho'), stage_id: task.stage_id, step_id: task.step_id, task_id: task.id, path: photo, caption: caption || lt(task.title), by, at: now })
 }
 
 function text(value: unknown): string {
@@ -575,6 +611,7 @@ function run(data: WorkflowData, action: Action, now: string): ActionOutcome {
       const to = inspected && !task.rework_of ? 'awaiting_review' : 'done'
       setState(task, to, action.by, now, { note, photo })
       task.result = { ...(note ? { note } : {}), ...(photo ? { photo } : {}) }
+      keepSitePhoto(project, task, photo, note, action.by, now)
       const title = lt(task.title)
       const ref = { project_id: project.id, task_id: task.id }
       notify(data, { kind: 'customer', id: project.customer_id }, 'info', 'task_done', t(to === 'done' ? 'engine.work_done' : 'engine.work_awaiting_review', { title }), ref, now)
@@ -615,6 +652,7 @@ function run(data: WorkflowData, action: Action, now: string): ActionOutcome {
       const passed = checklist.every((c) => c.pass)
       if (!passed && !note) throw new EngineError('fail_note_required')
       task.result = { checklist, outcome: passed ? 'pass' : 'fail', ...(note ? { note } : {}), ...(photo ? { photo } : {}) }
+      keepSitePhoto(project, task, photo, note, action.by, now)
       const title = lt(task.title)
       const ref = { project_id: project.id, task_id: task.id }
       const reviewed = (step?.depends_on ?? [])
@@ -706,6 +744,47 @@ function run(data: WorkflowData, action: Action, now: string): ActionOutcome {
       const ids = new Set(action.ids)
       for (const n of data.notifications) if (ids.has(n.id)) n.read = true
       return {}
+    }
+
+    // ------------------------------------------- journey: subtasks, papers, photos
+    case 'subtask.toggle': {
+      const project = findProject(data, action.project_id)
+      const task = findTask(project, action.task_id)
+      const by = personOf(data, project, action.by)
+      if (task.state === 'cancelled') throw new EngineError('bad_state', { state: t('state.cancelled') })
+      const sub = task.subtasks.find((x) => x.id === action.subtask_id)
+      if (!sub) throw new EngineError('not_found')
+      sub.done = !sub.done
+      sub.by = sub.done ? by : null
+      sub.at = sub.done ? now : null
+      return {}
+    }
+
+    case 'document.add': {
+      const project = findProject(data, action.project_id)
+      const by = personOf(data, project, action.by)
+      const where = stageAndStep(data, project, action.stage_id, action.step_id)
+      const path = attachmentPath(action.path)
+      const fileName = text(action.file_name) || path.slice('attachments/'.length)
+      const title = text(action.title) || fileName
+      const category = action.category && DOCUMENT_CATEGORIES.includes(action.category) ? action.category : 'stage'
+      const id = newId('doc')
+      project.documents.push({ id, ...where, title, category, path, file_name: fileName, status: 'uploaded', by, at: now })
+      if (by !== project.customer_id) {
+        notify(data, { kind: 'customer', id: project.customer_id }, 'info', 'document_added', t('engine.document_added', { name: partnerName(data, by), title }), { project_id: project.id }, now)
+      }
+      return { created_id: id }
+    }
+
+    case 'photo.add': {
+      const project = findProject(data, action.project_id)
+      const by = personOf(data, project, action.by)
+      const where = stageAndStep(data, project, action.stage_id, action.step_id)
+      const path = attachmentPath(action.path)
+      const id = newId('pho')
+      const task = where.step_id ? primaryTask(project, where.step_id) : undefined
+      project.site_photos.push({ id, ...where, task_id: task?.id ?? null, path, caption: text(action.caption), by, at: now })
+      return { created_id: id }
     }
 
     default:

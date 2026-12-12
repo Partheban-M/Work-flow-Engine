@@ -181,6 +181,31 @@ function registerApi(): void {
     }
   })
 
+  // Copies a chosen paper into data/attachments. Returns its path inside data/ and its original name.
+  ipcMain.handle('file:pick', async (event) => {
+    if (!trusted(event) || !win) return null
+    const picked = await dialog.showOpenDialog(win, {
+      properties: ['openFile'],
+      filters: [{ name: 'Papers', extensions: ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'doc', 'docx', 'xls', 'xlsx'] }]
+    })
+    if (picked.canceled || picked.filePaths.length === 0) return null
+    const source = picked.filePaths[0]
+    const stat = await fs.stat(source)
+    if (stat.size > 25 * 1024 * 1024) return null
+    const name = `${Date.now().toString(36)}${path.extname(source).toLowerCase()}`
+    await fs.mkdir(store.attachmentsDir, { recursive: true })
+    await fs.copyFile(source, path.join(store.attachmentsDir, name))
+    return { path: `attachments/${name}`, name: path.basename(source) }
+  })
+
+  // Opens an attached file with the computer's own app. Only files inside data/attachments.
+  ipcMain.handle('file:open', async (event, relative: string) => {
+    if (!trusted(event) || typeof relative !== 'string') return false
+    const full = insideAttachments(relative)
+    if (!full) return false
+    return (await shell.openPath(full)) === ''
+  })
+
   ipcMain.handle('library:get', async (event) => (trusted(event) ? readLibrary() : []))
 
   ipcMain.handle('voice:status', (event) => (trusted(event) ? voice.status() : { ready: false, message: '', next_step: '' }))
