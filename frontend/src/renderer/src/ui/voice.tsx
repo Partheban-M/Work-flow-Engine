@@ -1,5 +1,6 @@
 // Voice input: tap the microphone, speak, tap again. The recording goes to the
 // main process, which turns it into text on this computer (no internet).
+import { FEATURES } from '@shared/features'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Language } from '@shared/types'
 import { t } from '@shared/strings'
@@ -60,7 +61,18 @@ type Phase = 'idle' | 'listening' | 'working'
  * The microphone bar. `onResult` gets the words as text and the path of the saved recording.
  * `hint` is an example of what to say.
  */
-export function VoiceBar({
+export function VoiceBar(props: VoiceBarProps): ReactNode {
+  return FEATURES.voice ? <VoiceBarOn {...props} /> : null
+}
+
+interface VoiceBarProps {
+  language: Language
+  hint: string
+  onResult: (text: string, path: string) => void
+  compact?: boolean
+}
+
+function VoiceBarOn({
   language,
   hint,
   onResult,
@@ -224,6 +236,7 @@ export function VoiceNote({ path }: { path: string }): ReactNode {
 
 /** "Still needed" line under a voice bar, so people see what they missed. */
 export function Missing({ keys }: { keys: string[] }): ReactNode {
+  if (!FEATURES.voice) return null
   if (keys.length === 0) return null
   return (
     <div className="missing" role="status">

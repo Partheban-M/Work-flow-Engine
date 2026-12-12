@@ -1,13 +1,14 @@
 import { useState, type ReactNode } from 'react'
 import type { Appointment, Draft, Project, Task } from '@shared/types'
 import { lt, t } from '@shared/strings'
-import { customerBuckets, customerNextKey, draftsFor, journeyFor, liveAppointments, openIssues, partnerById, todosFor, trackOfStep, trackSummaries, unread, type Viewer } from '@shared/engine/selectors'
+import { actionAlerts, customerBuckets, customerNextKey, draftsFor, homeSummary, journeyFor, liveAppointments, openIssues, partnerById, todaySchedule, todosFor, trackOfStep, trackSummaries, unread, updatesFeed, type ActionAlert, type Viewer } from '@shared/engine/selectors'
+import { FEATURES } from '@shared/features'
 import { useStore } from '../store'
 import { Empty } from '@ui/kit'
 import { Icon } from '@ui/icons'
 import { Art } from '@ui/art'
 import { Avatar, NoAvatar } from '@ui/people'
-import { dueLabel, slotLabel } from '@ui/format'
+import { ago, dayName, dueLabel, slotLabel, timeRange } from '@ui/format'
 import type { Nav } from './App'
 import { UpdatesSheet } from '@ui/Updates'
 import { Segments, personOn, trackLine } from './Tracks'
@@ -21,12 +22,17 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
   const journey = journeyFor(data, project)
   const buckets = customerBuckets(data, project)
   const { mine, handedOver } = todosFor(data, project, viewer)
-  const drafts = draftsFor(project, viewer)
+  // drafts are started by voice; voice is off in this version
+  const drafts = FEATURES.voice ? draftsFor(project, viewer) : []
+  const summary = homeSummary(project)
+  const alerts = actionAlerts(project, nowIso)
+  const today = todaySchedule(project, nowIso)
+  const feed = updatesFeed(data, 'customer', viewer.id)
   const tracks = trackSummaries(data, project)
   const appointments = liveAppointments(project, nowIso)
   const proposed = viewer.member ? [] : appointments.filter((a) => a.state === 'proposed')
   const others = appointments.filter((a) => a.state !== 'proposed')
-  const problems = openIssues(project).filter((i) => i.type === 'failed_inspection' || i.type === 'missed_deadline')
+  const issueOf = (alert: ActionAlert) => openIssues(project).find((i) => i.id === alert.id)
   const news = unread(data, 'customer', viewer.id).length
   const todoCount = mine.length + proposed.length + drafts.length
   const trackArt = (task: Task): string => (journey && tracks.length > 1 ? (trackOfStep(journey, task.step_id)?.art ?? '') : '')
@@ -45,6 +51,82 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
           {news > 0 && <span className="badge">{news}</span>}
         </button>
       </header>
+
+      <section className="card stack" aria-label={t('customer.home.summary.title')}>
+        <div className="row">
+          <h2 className="grow">{t('customer.home.summary.complete', { percent: summary.percent })}</h2>
+          <span className="small">{t('customer.home.summary.steps', { done: summary.done, total: summary.total })}</span>
+        </div>
+        <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={summary.percent}>
+          <i style={{ width: `${summary.percent}%` }} />
+        </div>
+        <dl className="facts">
+          <dt>{t('customer.home.summary.handover')}</dt>
+          <dd>
+            {summary.handover ? dayName(summary.handover, now) : t('customer.home.summary.handover_unknown')}
+            {summary.handover && <span className="tiny" style={{ display: 'block' }}>{t('customer.home.summary.handover_basis')}</span>}
+          </dd>
+        </dl>
+      </section>
+
+      <section>
+        <div className="section-head">
+          <h2>{t('customer.home.action.title')}</h2>
+          <span className="count">{alerts.length}</span>
+        </div>
+        {alerts.length === 0 ? (
+          <p className="small">{t('customer.home.action.empty')}</p>
+        ) : (
+          <div className="stack">
+            {alerts.map((alert) => {
+              const issue = issueOf(alert)
+              const due = alert.due ? dueLabel(alert.due, now).text : ''
+              return (
+                <button
+                  key={alert.id}
+                  className={alert.critical ? 'banner' : 'item'}
+                  style={{ textAlign: 'left' }}
+                  onClick={() => alert.task_id && nav.openTask(alert.task_id)}
+                >
+                  <Icon name={alert.critical ? 'alert' : alert.kind} />
+                  <span className="stack tight grow">
+                    <span className="strong">{t(`customer.home.action.${alert.kind}`, { title: alert.title })}</span>
+                    <span>{issue ? t(customerNextKey(project, issue)) : due}</span>
+                  </span>
+                  <span className="chip">{t('customer.home.action.open')}</span>
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </section>
+
+      <section>
+        <div className="section-head">
+          <h2>{t('customer.home.today.title')}</h2>
+          <span className="count">{today.length}</span>
+        </div>
+        {today.length === 0 ? (
+          <p className="small">{t('customer.home.today.empty')}</p>
+        ) : (
+          <div className="list">
+            {today.map((item) => {
+              const partner = partnerById(data, item.partner_id)
+              return (
+                <button key={item.id} className="item" disabled={!item.task_id} onClick={() => item.task_id && nav.openTask(item.task_id)}>
+                  {partner ? <Avatar id={partner.id} name={partner.name} role={partner.role} size={46} /> : <NoAvatar size={46} />}
+                  <span className="grow">
+                    <span className="item-title" style={{ display: 'block' }}>
+                      {item.kind === 'appointment' ? t('customer.home.today.visit', { purpose: item.title }) : item.title}
+                    </span>
+                    <span className="small">{[timeRange(item.start, item.end), partner?.name].filter(Boolean).join(', ')}</span>
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </section>
 
       <section className="card tracks-card">
         <div className="section-head" style={{ marginBottom: 2 }}>
@@ -79,23 +161,6 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
         <button onClick={() => nav.go('vendors')}><Art name="vendors" size={46} />{t('customer.home.quick.vendors')}</button>
         <button onClick={() => nav.askChange()}><Art name="change" size={46} />{t('customer.home.quick.change')}</button>
       </div>
-
-      {problems.length > 0 && (
-        <section>
-          <div className="section-head"><h2>{t('customer.home.attention')}</h2></div>
-          <div className="stack">
-            {problems.map((issue) => (
-              <button key={issue.id} className="banner" style={{ textAlign: 'left' }} onClick={() => issue.task_id && nav.openTask(issue.task_id)}>
-                <Icon name="alert" />
-                <span className="stack tight">
-                  <span className="strong">{issue.message}</span>
-                  <span>{t(customerNextKey(project, issue))}</span>
-                </span>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
 
       <section>
         <div className="section-head">
@@ -207,6 +272,28 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
                   <span className="small">{task.actor_role === 'customer' ? t('customer.home.you') : t(`role.${task.actor_role}`)}</span>
                 </span>
               </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section>
+        <div className="section-head">
+          <h2>{t('customer.home.feed.title')}</h2>
+          {feed.length > 0 && <button className="btn quiet sm" onClick={() => setUpdates(true)}>{t('customer.home.feed.all')}</button>}
+        </div>
+        {feed.length === 0 ? (
+          <p className="small">{t('customer.home.feed.empty')}</p>
+        ) : (
+          <div className="list">
+            {feed.map((n) => (
+              <div key={n.id} className="item">
+                <Icon name={n.severity === 'critical' ? 'alert' : 'bell'} />
+                <span className="grow">
+                  <span className={n.read ? '' : 'strong'} style={{ display: 'block' }}>{n.message}</span>
+                  <span className="tiny">{ago(n.at, now)}</span>
+                </span>
+              </div>
             ))}
           </div>
         )}

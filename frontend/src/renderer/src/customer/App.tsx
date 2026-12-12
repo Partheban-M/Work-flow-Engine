@@ -3,6 +3,7 @@ import type { Language } from '@shared/types'
 import { t } from '@shared/strings'
 import { draftsFor, projectOf, todosFor, unread, viewerOf } from '@shared/engine/selectors'
 import { useSession, useStore } from '../store'
+import { FEATURES } from '@shared/features'
 import { LoadProblem, Tabbar, Toasts } from '@ui/kit'
 import { SwatchDefs } from '@ui/art'
 import { Welcome } from './Welcome'
@@ -102,7 +103,7 @@ export function App(): ReactNode {
     askChange: () => setChanging(true)
   }
   const todoCount =
-    todosFor(data, project, viewer).mine.length + draftsFor(project, viewer).length + (viewer.member ? 0 : project.appointments.filter((a) => a.state === 'proposed').length)
+    todosFor(data, project, viewer).mine.length + (FEATURES.voice ? draftsFor(project, viewer).length : 0) + (viewer.member ? 0 : project.appointments.filter((a) => a.state === 'proposed').length)
   const tabs = [
     { id: 'home', label: t('customer.tabs.home'), icon: 'home', badge: todoCount },
     { id: 'roadmap', label: t('customer.tabs.roadmap'), icon: 'map' },

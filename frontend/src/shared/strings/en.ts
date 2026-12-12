@@ -276,7 +276,7 @@ export const en = {
     }
   },
   customer: {
-    tabs: { home: 'To-dos', roadmap: 'Roadmap', vendors: 'Vendors', me: 'Me' },
+    tabs: { home: 'Home', roadmap: 'My Journey', vendors: 'Vendors', me: 'More' },
     welcome: {
       title: 'Who is using the app?',
       hint: 'There is no login in this demo. Pick your name, or start as a new customer.',
@@ -305,7 +305,7 @@ export const en = {
       language: 'Language',
       language_hint: 'Tamil screens are coming later. Your choice is saved now.',
       speak_in: 'Which language will you speak?',
-      language_note: { en: 'Speak in English', ta: 'Speak in Tamil. Screens stay in English for now.' },
+      language_note: { en: 'English', ta: 'Tamil. Screens stay in English for now.' },
       voice_hint: {
         you: 'Say: my name is …',
         journey: 'Say what you want to do. Example: build a house.',
@@ -428,7 +428,36 @@ export const en = {
       with: 'With {name}',
       by: '{name}',
       waiting_assign: 'Your coordinator is finding someone',
-      quick: { roadmap: 'Roadmap', book: 'Book a visit', vendors: 'Vendors', change: 'Ask for a change' }
+      quick: { roadmap: 'My Journey', book: 'Book a visit', vendors: 'Vendors', change: 'Ask for a change' },
+      summary: {
+        title: 'Your project',
+        complete: '{percent}% complete',
+        steps: '{done} of {total} steps done',
+        handover: 'Estimated handover',
+        handover_basis: 'From the due dates of the remaining steps',
+        handover_unknown: 'Not planned yet'
+      },
+      action: {
+        title: 'Action needed',
+        empty: 'Nothing needs you right now.',
+        payment: 'Payment due: {title}',
+        approval: 'Approval needed: {title}',
+        delay: 'Delayed: {title}',
+        failed_inspection: 'Failed inspection: {title}',
+        due: 'Due {when}',
+        late: 'Was due {when}',
+        open: 'Open'
+      },
+      today: {
+        title: "Today's schedule",
+        empty: 'Nothing is booked for today.',
+        visit: 'Visit: {purpose}'
+      },
+      feed: {
+        title: 'Updates',
+        empty: 'No updates yet.',
+        all: 'See all'
+      }
     },
     todo: {
       approve: 'Approve',

@@ -228,3 +228,123 @@ export function stepFor(data: WorkflowData, project: Project, task: Task) {
 }
 
 export { freeSlots }
+
+// ---- customer Home ---------------------------------------------------------
+
+export interface HomeSummary {
+  /** whole number 0..100 */
+  percent: number
+  done: number
+  total: number
+  /**
+   * Latest due date among the steps still open. Null when no open step has a due
+   * date yet. A planned handover date is not in the data file yet (see README).
+   */
+  handover: string | null
+}
+
+export function homeSummary(project: Project): HomeSummary {
+  const { done, total } = progress(project)
+  const open = project.tasks.filter((x) => x.rework_of === null && x.state !== 'done' && x.state !== 'cancelled')
+  const dues = open.map((x) => x.when.due).filter((d): d is string => d !== null).sort()
+  return {
+    percent: total === 0 ? 0 : Math.round((done / total) * 100),
+    done,
+    total,
+    handover: dues.length > 0 ? dues[dues.length - 1] : null
+  }
+}
+
+export type ActionKind = 'failed_inspection' | 'delay' | 'payment' | 'approval'
+
+export interface ActionAlert {
+  id: string
+  kind: ActionKind
+  task_id: string | null
+  /** step title */
+  title: string
+  /** due date of the task, when it has one */
+  due: string | null
+  critical: boolean
+}
+
+const ACTION_ORDER: ActionKind[] = ['failed_inspection', 'delay', 'payment', 'approval']
+const OPEN_STATES = new Set(['ready', 'assigned', 'accepted', 'in_progress', 'awaiting_review', 'rework', 'blocked'])
+
+/**
+ * Everything on the project that needs the customer to look now: failed
+ * inspections, late work, payments due and approvals needed. One alert per
+ * task, most serious first. (Visits a partner asked to move are answered in the
+ * to-do list, which has its own accept / decline buttons.)
+ */
+export function actionAlerts(project: Project, now: string): ActionAlert[] {
+  const seen = new Set<string>()
+  const alerts: ActionAlert[] = []
+  const add = (alert: ActionAlert): void => {
+    const key = alert.task_id ?? alert.id
+    if (seen.has(key)) return
+    seen.add(key)
+    alerts.push(alert)
+  }
+  const task = (id: string | null): Task | undefined => project.tasks.find((x) => x.id === id)
+  const title = (x: Task | undefined): string => x?.title.en ?? ''
+
+  for (const issue of openIssues(project)) {
+    if (issue.type !== 'failed_inspection' && issue.type !== 'missed_deadline') continue
+    const x = task(issue.task_id)
+    add({
+      id: issue.id,
+      kind: issue.type === 'failed_inspection' ? 'failed_inspection' : 'delay',
+      task_id: issue.task_id,
+      title: title(x) || issue.message,
+      due: x?.when.due ?? null,
+      critical: true
+    })
+  }
+  for (const x of project.tasks) {
+    if (!OPEN_STATES.has(x.state) || !x.when.due || new Date(x.when.due) >= new Date(now)) continue
+    add({ id: `late_${x.id}`, kind: 'delay', task_id: x.id, title: title(x), due: x.when.due, critical: true })
+  }
+  for (const x of project.tasks) {
+    if (x.actor_role !== 'customer' || x.state !== 'ready') continue
+    if (x.kind !== 'payment' && x.kind !== 'approval') continue
+    add({ id: `${x.kind}_${x.id}`, kind: x.kind, task_id: x.id, title: title(x), due: x.when.due, critical: false })
+  }
+  const rank = (a: ActionAlert): number => ACTION_ORDER.indexOf(a.kind)
+  return alerts.sort((a, b) => rank(a) - rank(b) || (a.due ?? '9').localeCompare(b.due ?? '9'))
+}
+
+export interface ScheduleItem {
+  id: string
+  kind: 'task' | 'appointment'
+  task_id: string | null
+  title: string
+  start: string
+  end: string
+  /** partner doing the work or the visit */
+  partner_id: string | null
+}
+
+const sameLocalDay = (iso: string, now: string): boolean => new Date(iso).toDateString() === new Date(now).toDateString()
+
+/** Work and visits booked for today, in time order. */
+export function todaySchedule(project: Project, now: string): ScheduleItem[] {
+  const items: ScheduleItem[] = []
+  for (const x of project.tasks) {
+    if (!x.when.start || !x.when.end || x.state === 'cancelled' || !sameLocalDay(x.when.start, now)) continue
+    items.push({ id: x.id, kind: 'task', task_id: x.id, title: x.title.en, start: x.when.start, end: x.when.end, partner_id: x.who.assignee_id })
+  }
+  for (const a of project.appointments) {
+    if ((a.state !== 'accepted' && a.state !== 'requested') || !sameLocalDay(a.start, now)) continue
+    items.push({ id: a.id, kind: 'appointment', task_id: a.step_id ? (primaryTask(project, a.step_id)?.id ?? null) : null, title: a.purpose, start: a.start, end: a.end, partner_id: a.partner_id })
+  }
+  return items.sort((a, b) => a.start.localeCompare(b.start))
+}
+
+/** The newest updates for one person, read or not. */
+export function updatesFeed(data: WorkflowData, kind: 'customer' | 'partner', id: string, limit = 4) {
+  return data.notifications
+    .filter((n) => n.to.kind === kind && n.to.id === id)
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, limit)
+}
