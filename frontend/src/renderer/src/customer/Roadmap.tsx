@@ -65,17 +65,24 @@ export function Roadmap({
   viewer,
   nav,
   trackId,
-  onTrack
+  onTrack,
+  view: shownView,
+  onView
 }: {
   project: Project
   viewer: Viewer
   nav: Nav
   trackId: string | null
   onTrack: (id: string) => void
+  /** set from outside, for example by the voice assistant ("open the progress gallery") */
+  view?: JourneyView
+  onView?: (view: JourneyView) => void
 }): ReactNode {
   const { data } = useStore()
   const [page, pageWidth] = useWidth<HTMLDivElement>()
-  const [view, setView] = useState<JourneyView>('map')
+  const [ownView, setOwnView] = useState<JourneyView>('map')
+  const view = shownView ?? ownView
+  const setView = onView ?? setOwnView
   const [stageId, setStageId] = useState<string | null>(null)
   const journey = data ? journeyFor(data, project) : undefined
   if (!data || !journey) return null

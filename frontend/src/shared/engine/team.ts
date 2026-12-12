@@ -116,6 +116,7 @@ const BY_TYPE: Record<string, NotificationCategory> = {
   payment_confirmed: 'payment',
   payment_not_received: 'payment',
   todo_ready: 'task',
+  reminder_due: 'task',
   task_due: 'task',
   task_ready: 'task',
   task_assigned: 'task',

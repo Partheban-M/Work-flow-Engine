@@ -3,7 +3,9 @@ import type { Language, Notification } from '@shared/types'
 import { notificationTarget, type NotificationCategory } from '@shared/engine/team'
 import { UpdatesSheet } from '@ui/Updates'
 import { TeamProfile, type ProfileFocus } from './Team'
-import { StageSheet } from './Journey'
+import { StageSheet, type JourneyView } from './Journey'
+import { AssistantButton, AssistantSheet } from './Assistant'
+import type { AssistantPlace } from '@shared/assistant'
 import { t } from '@shared/strings'
 import { draftsFor, projectOf, todosFor, unread, viewerOf } from '@shared/engine/selectors'
 import { useSession, useStore } from '../store'
@@ -84,6 +86,8 @@ export function App(): ReactNode {
   const [stageOpen, setStageOpen] = useState<string | null>(null)
   const [paymentOpen, setPaymentOpen] = useState<string | null>(null)
   const [paperOpen, setPaperOpen] = useState<string | null>(null)
+  const [journeyView, setJourneyView] = useState<JourneyView>('map')
+  const [assistant, setAssistant] = useState(false)
 
   if (loadError) return (<><LoadProblem error={loadError} /><Toasts /></>)
   if (!data) return <div className="page center-page small">{t('common.loading')}</div>
@@ -164,14 +168,26 @@ export function App(): ReactNode {
   const vendor = vendorOpen ? data.partners.find((p) => p.id === vendorOpen.id) : undefined
   const paymentDetail = paymentOpen ? project.payments.find((x) => x.id === paymentOpen) : undefined
   const paper = paperOpen ? project.documents.find((x) => x.id === paperOpen) : undefined
-  const sheetOpen = !!(task || booking || changing || payment || morePage || vendor || inbox || stageOpen || paymentDetail || paper)
+  const sheetOpen = !!(task || booking || changing || payment || morePage || vendor || inbox || stageOpen || paymentDetail || paper || assistant)
+  /** where the voice assistant sends the customer */
+  const goTo = (place: AssistantPlace): void => {
+    setAssistant(false)
+    if (place.kind === 'tab') setTab(place.tab)
+    else if (place.kind === 'journey') {
+      setJourneyView(place.view)
+      setTab('roadmap')
+    } else if (place.kind === 'stage') setStageOpen(place.id)
+    else if (place.kind === 'more') setMorePage(place.page)
+    else if (place.kind === 'inbox') setInbox('all')
+    else setVendorOpen({ id: place.id, focus: null })
+  }
 
   return (
     <div className="app">
       <SwatchDefs />
       <main className="screen" key={tab}>
         {tab === 'home' && <Home viewer={viewer} project={project} nav={nav} />}
-        {tab === 'roadmap' && <Roadmap project={project} viewer={viewer} nav={nav} trackId={trackId} onTrack={setTrackId} />}
+        {tab === 'roadmap' && <Roadmap project={project} viewer={viewer} nav={nav} trackId={trackId} onTrack={setTrackId} view={journeyView} onView={setJourneyView} />}
         {tab === 'vendors' && <Vendors project={project} nav={nav} />}
         {tab === 'me' && <Me viewer={viewer} project={project} nav={nav} onSwitch={() => pick(null, null)} textSize={textSize} onTextSize={setTextSize} />}
       </main>
@@ -187,6 +203,8 @@ export function App(): ReactNode {
       {paymentDetail && !payment && <PaymentDetailSheet project={project} payment={paymentDetail} onPay={nav.pay} onClose={() => setPaymentOpen(null)} />}
       {paper && <PaperSheet project={project} paper={paper} viewer={viewer} onClose={() => setPaperOpen(null)} />}
       {inbox && <UpdatesSheet kind="customer" id={viewer.id} start={inbox} onOpen={nav.follow} onClose={() => setInbox(null)} />}
+      {!sheetOpen && <AssistantButton onOpen={() => setAssistant(true)} />}
+      {assistant && <AssistantSheet project={project} viewer={viewer} language={language} onGo={goTo} onClose={() => setAssistant(false)} />}
       {!sheetOpen && <CriticalPopups notifications={unread(data, 'customer', viewer.id, 'critical')} nav={nav} />}
       <Toasts />
     </div>

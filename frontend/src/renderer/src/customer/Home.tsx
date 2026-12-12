@@ -8,7 +8,7 @@ import { Empty } from '@ui/kit'
 import { Icon } from '@ui/icons'
 import { Art } from '@ui/art'
 import { Avatar, NoAvatar } from '@ui/people'
-import { ago, dayName, dueLabel, slotLabel, timeRange } from '@ui/format'
+import { ago, clock, dayInline, dayName, dueLabel, slotLabel, timeRange } from '@ui/format'
 import type { Nav } from './App'
 import { Segments, personOn, trackLine } from './Tracks'
 import { CurrentStageCard } from './Journey'
@@ -195,6 +195,8 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
         )}
       </section>
 
+      <Reminders project={project} viewer={viewer} />
+
       {handedOver.length > 0 && (
         <section>
           <div className="section-head">
@@ -319,6 +321,50 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
       </section>
 
     </div>
+  )
+}
+
+/** The customer's own reminders (made with the assistant), soonest first; ticked ones drop off. */
+function Reminders({ project, viewer }: { project: Project; viewer: Viewer }): ReactNode {
+  const { dispatch, now } = useStore()
+  const mine = project.reminders
+    .filter((r) => r.by === viewer.id && (!r.done || (r.done_at && now.getTime() - new Date(r.done_at).getTime() < 60_000)))
+    .sort((a, b) => (a.due ?? '9').localeCompare(b.due ?? '9'))
+  return (
+    <section data-reminders>
+      <div className="section-head">
+        <h2>{t('customer.home.reminders.title')}</h2>
+        <span className="count">{mine.filter((r) => !r.done).length}</span>
+      </div>
+      {mine.length === 0 ? (
+        <p className="small">{t('customer.home.reminders.empty')}</p>
+      ) : (
+        <div className="list">
+          {mine.map((r) => {
+            const late = r.due && !r.done && new Date(r.due) < now
+            return (
+              <div key={r.id} className="item" data-reminder={r.id}>
+                <span className="grow stack tight" style={{ gap: 4 }}>
+                  <span className="item-title" style={r.done ? { textDecoration: 'line-through' } : undefined}>{r.text}</span>
+                  <span className="row wrap" style={{ gap: 6 }}>
+                    <span className={`chip ${late ? 'late' : r.due ? 'soon' : ''}`}><Icon name="clock" size={14} />{r.due ? t('customer.home.reminders.due', { when: `${dayInline(r.due, now)}, ${clock(r.due)}` }) : t('customer.home.reminders.no_time')}</span>
+                    {r.source === 'assistant' && <span className="tiny">{t('customer.home.reminders.from_assistant')}</span>}
+                  </span>
+                </span>
+                <button
+                  className="tick"
+                  aria-pressed={r.done}
+                  aria-label={r.text}
+                  onClick={() => void dispatch({ type: 'reminder.done', project_id: project.id, reminder_id: r.id, by: viewer.id, done: !r.done }, t(r.done ? 'customer.home.reminders.undo_toast' : 'customer.home.reminders.done_toast'))}
+                >
+                  <Icon name="check" size={24} />
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </section>
   )
 }
 

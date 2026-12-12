@@ -412,3 +412,8 @@ ol.steps li.done { background: var(--green-soft); color: var(--green); }
 .stars .off { color: var(--line); }
 .dot-unread { width: 10px; height: 10px; border-radius: 5px; background: var(--blue); flex: none; }
 .actions-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+
+/* Batch 4: floating assistant */
+.assistant-fab { position: fixed; right: 18px; bottom: 92px; z-index: 30; width: 60px; height: 60px; border-radius: 30px; border: 0; background: var(--blue); color: #fff; display: grid; place-items: center; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+.bubble.error { background: var(--red-soft); color: var(--red); }
+.sheet.assistant .chat { max-height: 46vh; overflow-y: auto; }

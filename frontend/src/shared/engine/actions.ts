@@ -97,6 +97,7 @@ export function createProject(customer: Customer, journey: Journey, siteAddress:
     messages: [],
     calls: [],
     ratings: [],
+    reminders: [],
     created_at: now
   }
   for (const stage of journey.stages) {
@@ -1003,6 +1004,35 @@ function run(data: WorkflowData, action: Action, now: string): ActionOutcome {
         now
       )
       return { created_id: found?.id ?? project.ratings[project.ratings.length - 1].id }
+    }
+
+    // ------------------------------------------------------ own reminders
+    case 'reminder.add': {
+      const project = findProject(data, action.project_id)
+      const by = personOf(data, project, action.by)
+      if (data.partners.some((p) => p.id === by)) throw new EngineError('not_your_task')
+      const body = text(action.text)
+      if (!body) throw new EngineError('reminder_text_required')
+      if (body.length > 300) throw new EngineError('message_too_long')
+      let due: string | null = null
+      if (action.due) {
+        const d = new Date(action.due)
+        if (Number.isNaN(d.getTime())) throw new EngineError('reminder_time_invalid')
+        due = d.toISOString()
+      }
+      const id = newId('rem')
+      project.reminders.push({ id, text: body, due, by, at: now, done: false, done_at: null, source: action.source === 'manual' ? 'manual' : 'assistant' })
+      return { created_id: id }
+    }
+
+    case 'reminder.done': {
+      const project = findProject(data, action.project_id)
+      personOf(data, project, action.by)
+      const reminder = project.reminders.find((r) => r.id === action.reminder_id)
+      if (!reminder) throw new EngineError('not_found')
+      reminder.done = !!action.done
+      reminder.done_at = reminder.done ? now : null
+      return {}
     }
 
     case 'photo.add': {

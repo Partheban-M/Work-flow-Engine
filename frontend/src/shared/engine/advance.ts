@@ -180,6 +180,13 @@ function remind(data: WorkflowData, project: Project, now: string): void {
     notify(data, { kind: 'customer', id: project.customer_id }, 'info', 'payment_reminder', t(late ? 'engine.payment_overdue' : 'engine.payment_reminder', { title: lt(pay.title) }), { project_id: project.id, payment_id: pay.id, task_id: task.id }, now)
   }
 
+  // the customer's own reminders: one notification when the time comes
+  for (const r of project.reminders) {
+    if (r.done || !r.due || new Date(r.due).getTime() > nowMs) continue
+    if (sent('reminder_due', r.by, (n) => n.ref.reminder_id === r.id)) continue
+    notify(data, { kind: 'customer', id: r.by }, 'info', 'reminder_due', t('engine.reminder_due', { text: r.text }), { project_id: project.id, reminder_id: r.id }, now)
+  }
+
   for (const task of project.tasks) {
     if (task.actor_role !== 'customer' || task.state !== 'ready' || task.kind === 'payment' || task.kind === 'approval') continue
     if (!within(task.when.due, 3 * DAY)) continue

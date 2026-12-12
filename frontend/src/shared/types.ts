@@ -1,6 +1,6 @@
 // Shape of data/workflow_data.json. Pure types: no Electron, no DOM.
 
-export const FILE_VERSION = 5
+export const FILE_VERSION = 6
 
 export type Role = 'vendor' | 'architect' | 'labour' | 'quality_checker' | 'coordinator'
 export type ActorRole = Role | 'customer'
@@ -339,6 +339,20 @@ export interface Rating {
   updated_at: string
 }
 
+/** A reminder the customer (or a family member) made, for example with the voice assistant. */
+export interface Reminder {
+  id: string
+  text: string
+  /** when to remind; null for "some time" */
+  due: string | null
+  by: string
+  at: string
+  done: boolean
+  done_at: string | null
+  /** how it was made */
+  source: 'assistant' | 'manual'
+}
+
 /** A partner the coordinator put on the project ahead of their work (for example the electrician). */
 export interface TeamMember {
   partner_id: string
@@ -459,6 +473,8 @@ export interface Project {
   messages: ChatMessage[]
   calls: CallLog[]
   ratings: Rating[]
+  /** the customer's own reminders */
+  reminders: Reminder[]
   created_at: string
 }
 
@@ -485,6 +501,7 @@ export interface Notification {
     document_id?: string
     stage_id?: string
     partner_id?: string
+    reminder_id?: string
   }
   read: boolean
   at: string
@@ -675,6 +692,8 @@ export type Action =
   | { type: 'chat.send'; project_id: string; partner_id: string; from: 'customer' | 'partner'; by: string; text: string }
   | { type: 'chat.read'; project_id: string; partner_id: string; reader: 'customer' | 'partner' }
   | { type: 'call.log'; project_id: string; partner_id: string; by: string }
+  | { type: 'reminder.add'; project_id: string; text: string; due: string | null; by: string; source?: 'assistant' | 'manual' }
+  | { type: 'reminder.done'; project_id: string; reminder_id: string; by: string; done: boolean }
   | { type: 'rating.save'; project_id: string; partner_id: string; task_id: string; by: string; stars: number; comment?: string }
   | { type: 'photo.add'; project_id: string; stage_id: string; step_id?: string | null; path: string; caption?: string; by: string }
 
