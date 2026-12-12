@@ -23,6 +23,7 @@ import { TaskSheet } from './TaskSheet'
 import { CriticalPopups } from './Popups'
 import { BookingSheet, ChangeSheet } from './Sheets'
 import { PaperSheet, PapersSheet, PaymentDetailSheet, PaymentFlowSheet, PaymentsSheet } from './Money'
+import { PhotosScreen } from './Photos'
 
 export type Tab = 'home' | 'roadmap' | 'vendors' | 'me'
 
@@ -56,7 +57,7 @@ export interface Nav {
   paper(documentId: string): void
 }
 
-export type MorePage = 'payments' | 'papers'
+export type MorePage = 'payments' | 'papers' | 'photos'
 
 const SIZE_KEY = 'inihome.textsize'
 export const TEXT_SIZES = ['1', '1.12', '1.25'] as const
@@ -215,6 +216,8 @@ export function App(): ReactNode {
       {changing && <ChangeSheet project={project} viewer={viewer} language={language} onClose={() => setChanging(false)} />}
       {morePage === 'payments' && !payment && <PaymentsSheet project={project} onPay={nav.pay} onClose={() => setMorePage(null)} />}
       {morePage === 'papers' && <PapersSheet project={project} viewer={viewer} onClose={() => setMorePage(null)} />}
+      {morePage === 'photos' && <PhotosScreen project={project} viewer={viewer} onClose={() => setMorePage(null)} />}
+
       {vendor && <TeamProfile key={`${vendor.id}-${JSON.stringify(vendorOpen?.focus)}`} partner={vendor} project={project} viewer={viewer} focus={vendorOpen?.focus ?? null} onClose={() => setVendorOpen(null)} />}
       {payment && <PaymentFlowSheet project={project} payment={payment} viewer={viewer} onClose={() => setPaying(null)} />}
       {paymentDetail && !payment && <PaymentDetailSheet project={project} payment={paymentDetail} onPay={nav.pay} onClose={() => setPaymentOpen(null)} />}

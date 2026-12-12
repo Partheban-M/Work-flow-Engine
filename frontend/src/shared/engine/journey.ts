@@ -200,10 +200,16 @@ export interface MonthSummary {
   documents: ProjectDocument[]
   /** share of the project finished by the end of the month (or by now for this month) */
   percent: number
+  /** stages whose work first moved this month */
+  stages_started: { id: string; title: LText }[]
+  /** payments confirmed this month */
+  payments_made: number
+  /** steps due this month that were finished after their day, or are still open past it */
+  late: number
 }
 
 /** One summary per month that had any activity, newest month first. Worked out from the data, never stored. */
-export function monthlySummaries(data: WorkflowData, project: Project): MonthSummary[] {
+export function monthlySummaries(data: WorkflowData, project: Project, now: string = new Date().toISOString()): MonthSummary[] {
   const primary = project.tasks.filter((x) => x.rework_of === null && x.state !== 'cancelled')
   const stages = stageTimeline(data, project)
   const months = new Set<string>()
@@ -212,6 +218,8 @@ export function monthlySummaries(data: WorkflowData, project: Project): MonthSum
   for (const p of project.site_photos) months.add(monthKey(p.at))
   const papers = project.documents.filter((d) => d.at)
   for (const d of papers) months.add(monthKey(d.at))
+  const paid = project.payments.filter((p): p is typeof p & { confirmed_at: string } => p.status === 'confirmed' && !!p.confirmed_at)
+  for (const p of paid) months.add(monthKey(p.confirmed_at))
   return [...months]
     .sort()
     .reverse()
@@ -228,7 +236,15 @@ export function monthlySummaries(data: WorkflowData, project: Project): MonthSum
         stages_done: stages.filter((s) => s.finished && inMonth(s.finished)).map((s) => ({ id: s.id, title: s.title })),
         photos: project.site_photos.filter((p) => inMonth(p.at)).sort(newestFirst),
         documents: papers.filter((d) => inMonth(d.at)),
-        percent: primary.length === 0 ? 0 : Math.round((doneByEnd / primary.length) * 100)
+        percent: primary.length === 0 ? 0 : Math.round((doneByEnd / primary.length) * 100),
+        stages_started: stages.filter((s) => s.started && inMonth(s.started)).map((s) => ({ id: s.id, title: s.title })),
+        payments_made: paid.filter((p) => inMonth(p.confirmed_at)).length,
+        late: primary.filter((x) => {
+          const due = x.when.due
+          if (!due || !inMonth(due) || due >= now) return false
+          const at = doneAt(x)
+          return at === null || at > due
+        }).length
       }
     })
 }

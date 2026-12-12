@@ -9,7 +9,8 @@ import { Art } from '@ui/art'
 import { Avatar } from '@ui/people'
 import type { Nav } from './App'
 import { Segments, personOn, trackLine } from './Tracks'
-import { GalleryView, StageRoad, SummaryStrip, TodayTodos, WeeklyCard, type JourneyView } from './Journey'
+import { StageRoad, SummaryStrip, TodayTodos, WeeklyCard, type JourneyView } from './Journey'
+import { GalleryView } from './Photos'
 import { JourneyMap } from './JourneyMap'
 
 const PAD = 58 // space left and right of the road
@@ -114,7 +115,8 @@ export function Roadmap({
       {tab === 'gallery' && (
         <>
           <SummaryStrip project={project} />
-          <GalleryView project={project} />
+          <GalleryView project={project} viewer={viewer} />
+
         </>
       )}
 

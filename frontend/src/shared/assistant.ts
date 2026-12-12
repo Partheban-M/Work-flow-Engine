@@ -34,6 +34,10 @@ export interface AssistantReply {
   go?: AssistantPlace
   /** buttons offered under the answer */
   offers: { label: string; go: AssistantPlace }[]
+  /** the answer as short lines with a picture each, for the helper's answer card */
+  items?: { icon: string; text: string }[]
+  /** a yes/no question after the answer: "Shall I remind you at 10:30 AM?" */
+  followUp?: { ask: string; time: string; action: Action; done: string }
 }
 
 export interface AssistantContext {
@@ -49,7 +53,7 @@ const rupees = (n: number | null): string => (n === null ? 'amount not set' : `R
 
 /** Quick commands shown as chips under the input. */
 export const QUICK_COMMANDS = [
-  'What do I have today?',
+  'What do I need to do today?',
   'Remind me to call the bank tomorrow at 10 am',
   'Book a meeting with Ravi tomorrow to check the wiring',
   'How much do I need to pay?',
@@ -67,6 +71,36 @@ const dayFmt = (iso: string, now: string): string => {
   const time = d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })
   const name = diff === 0 ? 'today' : diff === 1 ? 'tomorrow' : diff === -1 ? 'yesterday' : d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })
   return `${name}, ${time}`
+}
+
+const clock = (iso: string): string => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }).toUpperCase()
+
+/**
+ * After "what do I have today?": offer one reminder. Half an hour before the next
+ * meeting or work later today; with none, at the next half hour for the first to-do.
+ */
+export function remindOffer(project: Project, viewer: Viewer, now: string, todos: string[], schedule: { title: string; start: string }[]): AssistantReply['followUp'] {
+  const at = new Date(now).getTime()
+  const next = schedule.find((s) => new Date(s.start).getTime() - 30 * 60_000 > at)
+  let when: Date
+  let text: string
+  if (next) {
+    when = new Date(new Date(next.start).getTime() - 30 * 60_000)
+    text = todos[0] ? `${todos[0]}, then ${next.title} at ${clock(next.start)}` : `${next.title} at ${clock(next.start)}`
+  } else if (todos[0]) {
+    when = new Date(at + 30 * 60_000)
+    when.setMinutes(when.getMinutes() < 30 ? 30 : 60, 0, 0)
+    text = todos[0]
+  } else return undefined
+  // only today; later than that is a new day's question
+  if (when.toDateString() !== new Date(now).toDateString()) return undefined
+  const time = clock(when.toISOString())
+  return {
+    ask: `Shall I remind you at ${time}?`,
+    time,
+    action: { type: 'reminder.add', project_id: project.id, text, due: when.toISOString(), by: viewer.id, source: 'assistant' },
+    done: `Reminder set for ${time}`
+  }
 }
 
 // ---- reminders ---------------------------------------------------------------
@@ -245,22 +279,33 @@ export function interpret(text: string, ctx: AssistantContext): AssistantReply {
 
   if (intent === 'today') {
     const lines: string[] = []
+    const items: { icon: string; text: string }[] = []
     const mine = todosFor(data, project, viewer).mine
     const dueToday = todayTodos(project, now).filter((x) => mine.some((m) => m.id === x.id))
     const todos = dueToday.length > 0 ? dueToday : mine.slice(0, 5)
-    for (const x of todos) lines.push(`To-do: ${lt(x.title)}${x.when.due && new Date(x.when.due) < new Date(now) ? ' (late)' : ''}`)
-    for (const item of todaySchedule(project, now)) {
+    for (const x of todos) {
+      const late = x.when.due && new Date(x.when.due) < new Date(now) ? ' (late)' : ''
+      lines.push(`To-do: ${lt(x.title)}${late}`)
+      items.push({ icon: x.kind === 'payment' ? '💳' : /paper|document|upload|patta|certificate/i.test(lt(x.title)) ? '📄' : '✅', text: `${lt(x.title)}${late}` })
+    }
+    const schedule = todaySchedule(project, now)
+    for (const item of schedule) {
       const who = partnerById(data, item.partner_id)?.name
-      const time = `${new Date(item.start).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`
+      const time = clock(item.start)
       lines.push(item.kind === 'appointment' ? `Meeting at ${time}: ${item.title}${who ? ` with ${who}` : ''}` : `Work at ${time}: ${item.title}${who ? ` (${who})` : ''}`)
+      items.push(item.kind === 'appointment' ? { icon: '🕒', text: `${item.title}${who ? ` with ${who}` : ''} at ${time}` } : { icon: '🏗️', text: `${item.title}${who ? ` (${who})` : ''} at ${time}` })
     }
     const today = new Date(now).toDateString()
     for (const r of project.reminders.filter((r) => !r.done && r.by === viewer.id && (!r.due || new Date(r.due).toDateString() === today || new Date(r.due) < new Date(now)))) {
       lines.push(`Reminder: ${r.text}${r.due ? ` (${dayFmt(r.due, now)})` : ''}`)
+      items.push({ icon: '🔔', text: `${r.text}${r.due ? ` (${dayFmt(r.due, now)})` : ''}` })
     }
+    const followUp = viewer.member ? undefined : remindOffer(project, viewer, now, todos.map((x) => lt(x.title)), schedule)
     return reply({
       say: lines.length === 0 ? 'Nothing is waiting for you today.' : `You have ${lines.length} thing${lines.length === 1 ? '' : 's'} today:`,
       lines,
+      items,
+      followUp,
       offers: [{ label: 'Open Home', go: { kind: 'tab', tab: 'home' } }]
     })
   }

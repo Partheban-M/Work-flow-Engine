@@ -1,14 +1,11 @@
 // My Journey: current stage, today's to-dos with subtasks, stage timeline and
 // stage sheet (papers and photos), progress tracking and the progress gallery.
 import { useState, type ReactNode } from 'react'
-import type { Partner, Payment, Project, ProjectDocument, SitePhoto, Task } from '@shared/types'
+import type { Partner, Payment, Project, ProjectDocument, Task } from '@shared/types'
 import { lt, t } from '@shared/strings'
 import { homeSummary, journeyFor, partnerById, type Viewer } from '@shared/engine/selectors'
 import {
   currentStage,
-  monthlySummaries,
-  photosByDay,
-  photosByWeek,
   stageTimeline,
   subtaskCount,
   todayTodos,
@@ -31,7 +28,8 @@ import { dayInline, dayName, dueLabel, timeRange } from '@ui/format'
 import type { Nav } from './App'
 import { Avatar } from '@ui/people'
 import { roleLabel } from './Team'
-import { monthFmt, stageEmoji } from './look'
+import { stageEmoji } from './look'
+
 
 export type JourneyView = 'map' | 'stages' | 'progress' | 'gallery'
 export const JOURNEY_VIEWS: JourneyView[] = ['map', 'stages', 'progress', 'gallery']
@@ -641,41 +639,6 @@ export function StageSheet({
   )
 }
 
-/** A site photo. Demo rows without a file ("sample:<picture>") show a picture and a Sample tag. */
-function PhotoTile({ photo }: { photo: SitePhoto }): ReactNode {
-  const { data, now } = useStore()
-  const sample = photo.path.startsWith('sample:')
-  const by = data ? (partnerById(data, photo.by)?.name ?? partnerName(data, photo.by)) : ''
-  return (
-    <figure className="tile">
-      {sample ? (
-        <div className="tile-img sample">
-          <Art name={photo.path.slice('sample:'.length)} size={56} />
-          <span className="chip demo">{t('customer.journey.sample')}</span>
-        </div>
-      ) : (
-        <div className="tile-img">
-          <Photo path={photo.path} />
-        </div>
-      )}
-      <figcaption>
-        <span className="strong">{photo.caption || t('common.photo')}</span>
-        <span className="tiny">{[dayName(photo.at, now), by].filter(Boolean).join(' · ')}</span>
-      </figcaption>
-    </figure>
-  )
-}
-
-function PhotoGrid({ photos }: { photos: SitePhoto[] }): ReactNode {
-  return (
-    <div className="tiles">
-      {photos.map((photo) => (
-        <PhotoTile key={photo.id} photo={photo} />
-      ))}
-    </div>
-  )
-}
-
 /** Progress tracking: completion, stage timeline and weekly progress. The current stage card sits above every view. */
 export function ProgressView({ project, onOpen }: { project: Project; onOpen: (stageId: string) => void }): ReactNode {
   const { data, now } = useStore()
@@ -729,84 +692,6 @@ export function ProgressView({ project, onOpen }: { project: Project; onOpen: (s
           ))}
         </div>
       </section>
-    </div>
-  )
-}
-
-type GalleryMode = 'daily' | 'weekly' | 'monthly'
-
-/** Progress gallery: photos by day or by week, and a summary for each month. */
-export function GalleryView({ project }: { project: Project }): ReactNode {
-  const { data, now } = useStore()
-  const [mode, setMode] = useState<GalleryMode>('daily')
-  if (!data) return null
-  return (
-    <div className="stack">
-      <div className="seg pill" role="tablist" aria-label={t('customer.journey.views.gallery')}>
-        {(['daily', 'weekly', 'monthly'] as GalleryMode[]).map((m) => (
-          <button key={m} role="tab" aria-selected={mode === m} data-gallery-mode={m} onClick={() => setMode(m)}>{t(`customer.journey.gallery_tabs.${m}`)}</button>
-        ))}
-      </div>
-      {project.site_photos.length === 0 && mode !== 'monthly' && <p className="small">{t('customer.journey.gallery_empty')}</p>}
-      {mode === 'daily' &&
-        photosByDay(project).map((group) => (
-          <section key={group.key}>
-            <div className="section-head">
-              <h2>{dayName(group.start, now)}</h2>
-              <span className="count">{group.photos.length}</span>
-            </div>
-            <PhotoGrid photos={group.photos} />
-          </section>
-        ))}
-      {mode === 'weekly' &&
-        photosByWeek(project).map((group) => (
-          <section key={group.key}>
-            <div className="section-head">
-              <h2>{t('customer.journey.week_of', { day: shortFmt.format(new Date(group.start)) })}</h2>
-              <span className="count">{group.photos.length}</span>
-            </div>
-            <PhotoGrid photos={group.photos} />
-          </section>
-        ))}
-      {mode === 'monthly' &&
-        monthlySummaries(data, project).map((month, i) => (
-          <section key={month.key} className="card stack month-card" data-month={month.key}>
-            <span className="eyebrow">{t('customer.journey.month_summary', { month: monthFmt.format(new Date(month.start)) })}</span>
-            <div className="row">
-              <h2 className="title grow">{t(month.steps_done.length > 0 ? 'customer.journey.month_good' : 'customer.journey.month_quiet')}</h2>
-              <span className="chip done">{month.steps_done.length}</span>
-            </div>
-            <div className="stack tight">
-              <div className="row"><span className="small grow">{t(i === 0 ? 'customer.journey.month_percent_now' : 'customer.journey.month_percent', { percent: month.percent })}</span><span className="strong">{month.percent}%</span></div>
-              <div className="progress"><i style={{ width: `${month.percent}%` }} /></div>
-            </div>
-            <div className="stack tight">
-              <span className="stat-row"><span className="icon-tile green" style={{ width: 28, height: 28, borderRadius: 8 }}><Icon name="check" size={16} /></span>{t('customer.journey.month_steps', { n: month.steps_done.length })}</span>
-              <span className="stat-row"><span className="icon-tile violet" style={{ width: 28, height: 28, borderRadius: 8 }}><Icon name="document" size={16} /></span>{t('customer.journey.month_papers', { n: month.documents.length })}</span>
-              <span className="stat-row"><span className="icon-tile blue" style={{ width: 28, height: 28, borderRadius: 8 }}><Icon name="camera" size={16} /></span>{t('customer.journey.month_photos', { n: month.photos.length })}</span>
-            </div>
-            {month.stages_done.length > 0 && (
-              <div className="stack tight">
-                <span className="strong">{t('customer.journey.month_stages')}</span>
-                <div className="row wrap" style={{ gap: 6 }}>
-                  {month.stages_done.map((s) => <span key={s.id} className="chip done">{lt(s.title)}</span>)}
-                </div>
-              </div>
-            )}
-            <div className="stack tight">
-              <span className="strong">{t('customer.journey.month_steps', { n: month.steps_done.length })}</span>
-              {month.steps_done.length === 0 ? (
-                <span className="small">{t('customer.journey.month_nothing')}</span>
-              ) : (
-                <ul className="plain small">
-                  {month.steps_done.slice(0, 6).map((s) => <li key={s.task_id}>{lt(s.title)}</li>)}
-                  {month.steps_done.length > 6 && <li>{t('customer.journey.more', { n: month.steps_done.length - 6 })}</li>}
-                </ul>
-              )}
-            </div>
-            {month.photos.length > 0 && <PhotoGrid photos={month.photos.slice(0, 4)} />}
-          </section>
-        ))}
     </div>
   )
 }

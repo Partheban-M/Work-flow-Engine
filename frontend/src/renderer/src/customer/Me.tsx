@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Language, Preferences, Project } from '@shared/types'
-import { paymentGroups } from '@shared/engine/money'
-import type { Nav } from './App'
+import { paymentDue, paymentGroups } from '@shared/engine/money'
+import type { MorePage, Nav } from './App'
 import { t } from '@shared/strings'
-import type { Viewer } from '@shared/engine/selectors'
+import { journeyFor, type Viewer } from '@shared/engine/selectors'
+import { dayInline } from '@ui/format'
 import { useStore } from '../store'
 import { ResetDemo } from '@ui/kit'
 import { Icon } from '@ui/icons'
@@ -18,7 +19,8 @@ const LANGS: Language[] = ['en', 'ta']
 const EMPTY: Preferences = { style: '', materials: [], priorities: [], contact_medium: 'whatsapp', language: 'en' }
 
 export function Me({ viewer, project, nav, onSwitch, textSize, onTextSize, onSplash }: { viewer: Viewer; project: Project; nav: Nav; onSwitch: () => void; textSize: string; onTextSize: (size: string) => void; onSplash?: () => void }): ReactNode {
-  const { data, dispatch } = useStore()
+  const { data, dispatch, now } = useStore()
+
   const customer = viewer.customer
   const saved = data?.preferences[customer.id] ?? EMPTY
   const [prefs, setPrefs] = useState<Preferences>(saved)
@@ -34,7 +36,7 @@ export function Me({ viewer, project, nav, onSwitch, textSize, onTextSize, onSpl
   const language = saved.language
   const row = (panel: Panel, tone: string, icon: string, title: string, hint: string): ReactNode => (
     <button className="item" data-more={panel} aria-expanded={open === panel} onClick={() => toggle(panel)}>
-      <span className={`icon-tile ${tone}`}><Icon name={icon} size={20} /></span>
+      <span className={`icon-tile round ${tone}`}><Icon name={icon} size={20} /></span>
       <span className="grow stack tight" style={{ gap: 1 }}>
         <span className="item-title">{title}</span>
         <span className="small">{hint}</span>
@@ -42,52 +44,44 @@ export function Me({ viewer, project, nav, onSwitch, textSize, onTextSize, onSpl
       <Icon name="next" size={18} />
     </button>
   )
+  const link = (page: MorePage, tone: string, icon: string, title: string, hint: string, warn: boolean): ReactNode => (
+    <button className="item" data-more={page} onClick={() => nav.more(page)}>
+      <span className={`icon-tile round ${tone}`}><Icon name={icon} size={20} /></span>
+      <span className="grow stack tight" style={{ gap: 1 }}>
+        <span className="item-title">{title}</span>
+        <span className={`small ${warn ? 'hint-warn' : ''}`}>{hint}</span>
+      </span>
+      <Icon name="next" size={18} />
+    </button>
+  )
+
+  // Payments: the first one to pay and when, else what is waiting
+  const firstDue = groups.toPay.map((p) => paymentDue(project, p)).filter((d): d is string => !!d).sort()[0]
+  const payHint =
+    groups.toPay.length === 0
+      ? groups.waiting.length > 0 ? t('customer.more.pay_waiting', { n: groups.waiting.length }) : t('customer.more.pay_none')
+      : groups.toPay.length > 1
+        ? t('customer.more.pay_many', { n: groups.toPay.length })
+        : firstDue
+          ? t(new Date(firstDue) < now ? 'customer.more.pay_late' : 'customer.more.pay_due', { when: dayInline(firstDue, now) })
+          : t('customer.more.pay_one')
+  // Papers: the ones the customer has to upload
+  const steps = data ? (journeyFor(data, project)?.stages.flatMap((s) => s.steps) ?? []) : []
+  const toUpload = project.documents.filter((d) => (d.status === 'pending_upload' || d.status === 'rejected') && (!d.step_id || steps.find((s) => s.id === d.step_id)?.actor_role === 'customer')).length
+  const papersHint = toUpload > 0 ? t(toUpload === 1 ? 'customer.more.papers_one' : 'customer.more.papers_n', { n: toUpload }) : t('customer.more.papers_all', { n: project.documents.length })
+  const photosToday = project.site_photos.filter((p) => new Date(p.at).toDateString() === now.toDateString()).length
 
   return (
-    <div className="page">
-      <header className="row">
-        <Avatar id={viewer.id} name={viewer.name} role={viewer.member ? 'family' : 'customer'} size={56} />
-        <div className="grow stack tight" style={{ gap: 2 }}>
-          <h1 className="title">{viewer.name}</h1>
-          <span className="small">{viewer.member ? t('customer.welcome.helps', { relation: viewer.member.relation, name: customer.name.split(' ')[0] }) : project.title}</span>
-        </div>
-        <button className="btn quiet sm" onClick={onSwitch}>{t('common.switch_person')}</button>
+    <div className="page more-page">
+      <header className="more-head">
+        <h1 className="display">{t('customer.more.title')}</h1>
       </header>
 
-      <section>
-        <h2 className="group-title">{t('customer.more.house')}</h2>
-        <div className="menu">
-          <button className="item" data-more="payments" onClick={() => nav.more('payments')}>
-            <span className="icon-tile amber"><Icon name="payment" size={20} /></span>
-            <span className="grow stack tight" style={{ gap: 1 }}>
-              <span className="item-title">{t('customer.money.title')}</span>
-              <span className="small" style={groups.toPay.length > 0 ? { color: 'var(--red)', fontWeight: 600 } : undefined}>{t('customer.money.open_hint', { n: groups.toPay.length, waiting: groups.waiting.length })}</span>
-            </span>
-            <Icon name="next" size={18} />
-          </button>
-          <button className="item" data-more="papers" onClick={() => nav.more('papers')}>
-            <span className="icon-tile violet"><Icon name="document" size={20} /></span>
-            <span className="grow stack tight" style={{ gap: 1 }}>
-              <span className="item-title">{t('customer.papers.title')}</span>
-              <span className="small">{t('customer.papers.open_hint', { n: project.documents.length, pending: project.documents.filter((d) => d.status === 'pending_upload').length })}</span>
-            </span>
-            <Icon name="next" size={18} />
-          </button>
-          <button className="item" data-more="photos" onClick={() => nav.journey('gallery')}>
-            <span className="icon-tile blue"><Icon name="camera" size={20} /></span>
-            <span className="grow stack tight" style={{ gap: 1 }}>
-              <span className="item-title">{t('customer.more.photos')}</span>
-              <span className="small">{t('customer.more.photos_hint', { n: project.site_photos.length })}</span>
-            </span>
-            <Icon name="next" size={18} />
-          </button>
-        </div>
-      </section>
-
-      <section>
-        <h2 className="group-title">{t('customer.more.you')}</h2>
-        <div className="menu">
-          {!viewer.member && row('profile', 'green', 'user', t('customer.more.profile'), [customer.location.town, customer.location.district].filter(Boolean).join(', '))}
+      <div className="menu more-list">
+        {link('payments', 'amber', 'payment', t('customer.money.title'), payHint, groups.toPay.length > 0)}
+        {link('papers', 'violet', 'document', t('customer.papers.title'), papersHint, toUpload > 0)}
+        {link('photos', 'blue', 'camera', t('customer.more.photos'), photosToday > 0 ? t('customer.more.photos_new') : t('customer.more.photos_hint', { n: project.site_photos.length }), false)}
+          {!viewer.member && row('profile', 'green', 'user', t('customer.more.profile'), [viewer.name, customer.location.town].filter(Boolean).join(' · '))}
           {open === 'profile' && !viewer.member && (
             <div className="menu-panel">
               <dl className="facts">
@@ -135,7 +129,7 @@ export function Me({ viewer, project, nav, onSwitch, textSize, onTextSize, onSpl
               </button>
             </div>
           )}
-          {!viewer.member && row('language', 'blue', 'sms', t('customer.more.language'), t(`language.${language}`))}
+          {!viewer.member && row('language', 'teal', 'sms', t('customer.more.language'), t('customer.more.language_hint'))}
           {open === 'language' && !viewer.member && (
             <div className="menu-panel">
               <div className="seg pill" role="tablist" aria-label={t('customer.more.language')}>
@@ -147,7 +141,7 @@ export function Me({ viewer, project, nav, onSwitch, textSize, onTextSize, onSpl
               </div>
             </div>
           )}
-          {row('settings', 'grey', 'edit', t('customer.more.settings'), t('customer.more.settings_hint'))}
+          {row('settings', 'grey', 'text_size', t('customer.more.settings'), t('customer.more.settings_hint'))}
           {open === 'settings' && (
             <div className="menu-panel">
               <span className="strong">{t('customer.me.text_size')}</span>
@@ -168,8 +162,7 @@ export function Me({ viewer, project, nav, onSwitch, textSize, onTextSize, onSpl
               <ResetDemo />
             </div>
           )}
-        </div>
-      </section>
+      </div>
     </div>
   )
 }

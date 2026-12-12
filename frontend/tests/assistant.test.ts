@@ -3,7 +3,8 @@ import { buildSeed } from '../src/shared/seed'
 import { applyAction } from '../src/shared/engine/actions'
 import { advance } from '../src/shared/engine/advance'
 import { viewerOf } from '../src/shared/engine/selectors'
-import { detectIntent, findTeamMember, interpret, parseWhen, reminderText, QUICK_COMMANDS } from '../src/shared/assistant'
+import { detectIntent, findTeamMember, interpret, parseWhen, reminderText, remindOffer, QUICK_COMMANDS } from '../src/shared/assistant'
+
 import type { Action, WorkflowData } from '../src/shared/types'
 
 const NOW = new Date(2026, 11, 7, 8, 0, 0).toISOString()
@@ -86,7 +87,36 @@ describe('Assistant: the 6 capabilities', () => {
     expect(r.lines).toContain('Reminder: Buy sweets')
   })
 
+  it('the today answer has a line with a picture for each thing, and offers one reminder that saves', () => {
+    const { data, project, ask } = setup()
+    const r = ask('What do I need to do today?')
+    expect(r.intent).toBe('today')
+    expect(r.items?.length).toBe(r.lines.length)
+    expect(r.items?.every((i) => i.icon.length > 0 && i.text.length > 0)).toBe(true)
+    const offer = r.followUp!
+    expect(offer.ask).toBe(`Shall I remind you at ${offer.time}?`)
+    expect(offer.done).toBe(`Reminder set for ${offer.time}`)
+    const action = offer.action as Extract<Action, { type: 'reminder.add' }>
+    // later today, never in the past
+    expect(new Date(action.due!).getTime()).toBeGreaterThan(new Date(NOW).getTime())
+    expect(new Date(action.due!).toDateString()).toBe(new Date(NOW).toDateString())
+    run(data, action)
+    expect(project.reminders.at(-1)).toMatchObject({ text: action.text, due: action.due, by: 'cus_karthik', source: 'assistant' })
+  })
+
+  it('a reminder is offered half an hour before the next meeting today', () => {
+    const { project, viewer } = setup()
+    const start = new Date(2026, 11, 7, 11, 0, 0).toISOString()
+    const offer = remindOffer(project, viewer, NOW, ['Upload your Patta paper'], [{ title: 'Architect meeting', start }])!
+    expect(local((offer.action as Extract<Action, { type: 'reminder.add' }>).due!)).toEqual([7, 10, 30])
+    expect(offer.time).toBe('10:30 AM')
+    expect((offer.action as Extract<Action, { type: 'reminder.add' }>).text).toBe('Upload your Patta paper, then Architect meeting at 11:00 AM')
+    // nothing to do and nothing booked: no offer
+    expect(remindOffer(project, viewer, NOW, [], [])).toBeUndefined()
+  })
+
   it('books a meeting only in a free slot of a team member', () => {
+
     const { data, project, ask } = setup()
     const r = ask('Book a meeting with Ravi tomorrow to check the wiring plan')
     expect(r.intent).toBe('book')

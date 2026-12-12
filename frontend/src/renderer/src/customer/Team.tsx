@@ -1,15 +1,15 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import type { Medium, Partner, Project, Task } from '@shared/types'
-import { MEDIA } from '@shared/types'
+import type { Partner, Project, Task } from '@shared/types'
 import { label, lt, t } from '@shared/strings'
 import type { Viewer } from '@shared/engine/selectors'
 import { averageRating, freeDays, freeSlotsOn, meetingsWith, rateable, teamOf, teamRole, unreadMessages, workOn } from '@shared/engine/team'
 import { useStore } from '../store'
-import { Empty, Field, Sheet } from '@ui/kit'
+import { Empty, Sheet } from '@ui/kit'
 import { Icon } from '@ui/icons'
-import { Avatar } from '@ui/people'
+
 import { ChatSheet } from '@ui/Chat'
-import { ago, dayName, slotLabel, timeRange } from '@ui/format'
+import { ago, dayName, slotLabel } from '@ui/format'
+
 import type { Nav } from './App'
 
 export function roleLabel(partner: Partner): string {
@@ -37,17 +37,26 @@ export function TeamList({ project, nav }: { project: Project; nav: Nav }): Reac
       {team.map((p) => {
         const unread = unreadMessages(project, p.id, 'customer')
         const next = meetingsWith(project, p.id).find((a) => (a.state === 'accepted' || a.state === 'requested') && new Date(a.end) > now)
-        const { average, count } = averageRating(data, p.id)
+        const { average } = averageRating(data, p.id)
+        const jobs = workOn(project, p.id).done.length
+        const meetingToday = next && new Date(next.start).toDateString() === now.toDateString()
+        const extra = next
+          ? meetingToday
+            ? t('customer.team.meeting_today', { time: clockOf(next.start) })
+            : t('customer.team.next_meeting', { when: slotLabel(next.start, next.end, now, true) })
+          : t(jobs === 0 ? 'customer.team.jobs_none' : jobs === 1 ? 'customer.team.jobs_one' : 'customer.team.jobs_done', { n: jobs })
+
         return (
           <div key={p.id} className="vendor-card">
             <button className="who-line" data-partner={p.id} onClick={() => nav.vendor(p.id)}>
-              <Avatar id={p.id} name={p.name} role={p.role} size={50} />
+              <Initials id={p.id} name={p.name} />
               <span className="grow stack tight" style={{ gap: 2 }}>
                 <span className="item-title">{p.name}</span>
-                <span className="role-tag">{roleLabel(p)}</span>
+                <span className="role-tag">{teamRole(p) === 'supplier' ? roleLabel(p) : t('customer.team.your_role', { role: roleLabel(p) })}</span>
+
                 <span className="star-line">
-                  {average === null ? t('team.no_ratings') : <><b>★</b> {t('team.rating_count', { average, count })}</>}
-                  {next && ` · ${t('customer.team.next_meeting', { when: slotLabel(next.start, next.end, now, true) })}`}
+                  {average === null ? t('team.no_ratings') : <><b>★</b> {average.toFixed(1)}</>}
+                  {` · ${extra}`}
                 </span>
               </span>
               {unread > 0 && <span className="badge">{t('customer.team.unread', { n: unread })}</span>}
@@ -65,6 +74,23 @@ export function TeamList({ project, nav }: { project: Project; nav: Nav }): Reac
   )
 }
 
+const AVATAR_TONES = ['#1d61e7', '#7c3aed', '#16a34a', '#ea580c', '#0891b2', '#db2777', '#ca8a04', '#475569']
+
+/** "Ravi Kumar" → "RK" on a coloured circle; the colour stays the same for a person. */
+export function Initials({ id, name, size = 50 }: { id: string; name: string; size?: number }): ReactNode {
+  const words = name.split(/\s+/).filter((w) => w && !['and', 'team', 'the', 'sri', '&'].includes(w.toLowerCase()))
+  const letters = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? '?').slice(0, 2)).toUpperCase()
+  let hash = 0
+  for (const ch of id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
+  return (
+    <span className="initials" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.36, background: AVATAR_TONES[hash % AVATAR_TONES.length] }}>
+      {letters}
+    </span>
+  )
+}
+
+const clockOf = (iso: string): string => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }).toUpperCase()
+
 export type ProfileFocus = 'chat' | 'call' | 'meet' | { meeting: string } | null
 
 /** A team member's profile: who they are, their work here, meetings, ratings, and Call / Chat / Book meeting. */
@@ -79,7 +105,8 @@ export function TeamProfile({ partner, project, viewer, focus, onClose }: { part
 
   if (open === 'chat') return <ChatSheet project={project} partnerId={partner.id} side="customer" by={viewer.id} title={t('customer.team.chat_title', { name: partner.name })} onClose={() => setOpen(null)} />
   if (open === 'call') return <CallSheet partner={partner} project={project} viewer={viewer} onClose={() => setOpen(null)} />
-  if (open === 'meet') return <MeetingSheet partner={partner} project={project} viewer={viewer} onClose={() => setOpen(null)} />
+  // started from the card's Book button: done or closed goes straight back to the list
+  if (open === 'meet') return <BookVisitSheet partner={partner} project={project} viewer={viewer} onClose={focus === 'meet' ? onClose : () => setOpen(null)} />
 
   const work = workOn(project, partner.id)
   const meetings = meetingsWith(project, partner.id)
@@ -90,7 +117,7 @@ export function TeamProfile({ partner, project, viewer, focus, onClose }: { part
   return (
     <Sheet title={partner.name} onClose={onClose}>
       <div className="who-card">
-        <Avatar id={partner.id} name={partner.name} role={partner.role} size={56} />
+        <Initials id={partner.id} name={partner.name} size={56} />
         <div className="grow stack tight" style={{ gap: 4 }}>
           <span className="chip role" style={{ alignSelf: 'flex-start' }}>{roleLabel(partner)}</span>
           <RatingLine partnerId={partner.id} />
@@ -249,35 +276,51 @@ function CallSheet({ partner, project, viewer, onClose }: { partner: Partner; pr
   )
 }
 
-/** Book a meeting: pick a day, then one of the times the partner marked free. Nothing else can be picked. */
-const shortDay = new Intl.DateTimeFormat('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })
+/**
+ * Book a visit: pick a day, then one of the times the partner marked free; nothing
+ * else can be picked. Today shows as Full when nothing is free. The first free time
+ * is picked to start with, so Confirm is one tap.
+ */
+const weekDay = new Intl.DateTimeFormat('en-IN', { weekday: 'short' })
+const dayNum = new Intl.DateTimeFormat('en-IN', { day: 'numeric' })
+const dayMonth = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' })
 
-function MeetingSheet({ partner, project, viewer, onClose }: { partner: Partner; project: Project; viewer: Viewer; onClose: () => void }): ReactNode {
+export function BookVisitSheet({ partner, project, viewer, onClose }: { partner: Partner; project: Project; viewer: Viewer; onClose: () => void }): ReactNode {
   const { data, dispatch, now } = useStore()
   const nowIso = now.toISOString()
-  const days = data ? freeDays(data, partner.id, nowIso).slice(0, 14) : []
-  const [day, setDay] = useState(days[0] ?? '')
-  const [slotId, setSlotId] = useState('')
+  const free = data ? freeDays(data, partner.id, nowIso) : []
+  const today = new Date(now)
+  today.setHours(0, 0, 0, 0)
+  const todayIso = today.toISOString()
+  const todayFree = free.includes(todayIso)
+  const days = [todayIso, ...free.filter((d) => d !== todayIso)].slice(0, 7)
+  const first = free[0] ?? ''
+  const [day, setDay] = useState(first)
+  const [slotId, setSlotId] = useState(() => (data && first ? (freeSlotsOn(data, partner.id, first, nowIso)[0]?.id ?? '') : ''))
+  const [noting, setNoting] = useState(false)
   const [purpose, setPurpose] = useState('')
-  const [medium, setMedium] = useState<Medium>(partner.contact_medium)
+  const [busy, setBusy] = useState(false)
   if (!data) return null
   const slots = day ? freeSlotsOn(data, partner.id, day, nowIso) : []
   // a slot taken meanwhile (for example in the partner app) drops out of the list
   const chosen = slots.find((s) => s.id === slotId)
+  const first_name = partner.name.split(/\s+/)[0]
 
-  async function request(): Promise<void> {
+  async function confirm(): Promise<void> {
     if (!chosen) return
+    setBusy(true)
+    const when = `${dayName(chosen.start, now)}, ${clockOf(chosen.start)}`
     const result = await dispatch(
-      { type: 'appointment.request', project_id: project.id, partner_id: partner.id, slot_id: chosen.id, purpose: purpose.trim(), medium, by: viewer.id },
-      t('customer.team.requested_toast', { name: partner.name })
+      { type: 'appointment.request', project_id: project.id, partner_id: partner.id, slot_id: chosen.id, purpose: purpose.trim() || t('customer.team.visit_purpose'), medium: 'in_person', by: viewer.id },
+      t('customer.team.booked_toast', { when })
     )
+    setBusy(false)
     if (result.ok) onClose()
   }
 
   return (
-    <Sheet title={t('customer.team.meet_title', { name: partner.name })} onClose={onClose}>
-      <p className="small">{t('customer.team.only_free', { name: partner.name })}</p>
-      {days.length === 0 ? (
+    <Sheet title={t('customer.team.meet_title', { name: first_name })} onClose={onClose} className="book-sheet">
+      {free.length === 0 ? (
         <div className="banner warn">
           <Icon name="clock" />
           <div className="stack tight">
@@ -287,35 +330,45 @@ function MeetingSheet({ partner, project, viewer, onClose }: { partner: Partner;
         </div>
       ) : (
         <>
-          <h3 className="subtitle">{t('customer.team.pick_day')}</h3>
+          <h3 className="pick-label">{t('customer.team.pick_day')}</h3>
           <div className="day-pills" data-days>
-            {days.map((d) => (
-              <button key={d} type="button" data-day={d} aria-pressed={d === day} onClick={() => { setDay(d); setSlotId('') }}>
-                {dayName(d, now)}
-                {dayName(d, now) !== shortDay.format(new Date(d)) && <small>{shortDay.format(new Date(d))}</small>}
-              </button>
-            ))}
+            {days.map((d) => {
+              const full = d === todayIso && !todayFree
+              const diff = Math.round((new Date(d).getTime() - today.getTime()) / 86_400_000)
+              const top = diff === 0 ? t('time.today') : diff === 1 ? t('time.tomorrow') : weekDay.format(new Date(d))
+              const sub = full ? t('customer.team.full') : diff === 1 ? `${weekDay.format(new Date(d))} ${dayNum.format(new Date(d))}` : dayMonth.format(new Date(d))
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  data-day={d}
+                  disabled={full}
+                  aria-pressed={d === day}
+                  onClick={() => {
+                    setDay(d)
+                    setSlotId(freeSlotsOn(data, partner.id, d, nowIso)[0]?.id ?? '')
+                  }}
+                >
+                  {top}
+                  <small>{sub}</small>
+                </button>
+              )
+            })}
           </div>
-          <h3 className="subtitle">{t('customer.team.pick_slot')}</h3>
-          <div className="slot-grid">
+          <h3 className="pick-label">{t('customer.team.pick_slot')}</h3>
+          <div className="time-pills" data-times>
             {slots.map((s) => (
               <button key={s.id} type="button" data-slot={s.id} aria-pressed={s.id === slotId} onClick={() => setSlotId(s.id)}>
-                {timeRange(s.start, s.end)}
-                <small>{t('customer.team.free')}</small>
+                {clockOf(s.start)}
               </button>
             ))}
           </div>
-          <Field label={t('customer.team.purpose')}>
-            <input className="input" value={purpose} placeholder={t('customer.team.purpose_ph')} onChange={(e) => setPurpose(e.target.value)} />
-          </Field>
-          <h3 className="subtitle">{t('customer.team.how')}</h3>
-          <div className="picks">
-            {MEDIA.map((m) => (
-              <button key={m} type="button" className="pick" aria-pressed={m === medium} onClick={() => setMedium(m)}>{t(`medium.${m}`)}</button>
-            ))}
-          </div>
-          <button className="btn primary block" disabled={!chosen || !purpose.trim()} onClick={() => void request()}>
-            <Icon name="calendar" size={20} />
+          {noting ? (
+            <input className="input" autoFocus value={purpose} maxLength={200} placeholder={t('customer.team.purpose_ph')} aria-label={t('customer.team.purpose')} onChange={(e) => setPurpose(e.target.value)} />
+          ) : (
+            <button type="button" className="link-btn" data-add-note onClick={() => setNoting(true)}>{t('customer.team.add_note')}</button>
+          )}
+          <button className="btn primary block big" data-confirm-visit disabled={!chosen || busy} onClick={() => void confirm()}>
             {t('customer.team.request')}
           </button>
         </>

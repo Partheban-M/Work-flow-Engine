@@ -7,6 +7,7 @@ import { Icon } from '@ui/icons'
 export function ScreenPage({
   label,
   title,
+  backLabel,
   onBack,
   top,
   className = '',
@@ -16,6 +17,8 @@ export function ScreenPage({
   label: string
   /** shown next to the Back button; leave out when `top` carries the title */
   title?: ReactNode
+  /** words after the Back arrow, for example "More"; with no title it says "Back" */
+  backLabel?: string
   onBack: () => void
   /** picture behind the Back button, for example a peek of the map */
   top?: ReactNode
@@ -36,7 +39,8 @@ export function ScreenPage({
         <div className="screen-bar">
           <button className="back-btn" data-back onClick={onBack} aria-label={t('common.back')}>
             <Icon name="back" size={20} />
-            {!title && t('common.back')}
+            {backLabel ?? (!title && t('common.back'))}
+
           </button>
           {title && <h1 className="screen-title">{title}</h1>}
         </div>

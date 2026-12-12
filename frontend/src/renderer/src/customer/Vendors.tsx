@@ -18,20 +18,32 @@ export function Vendors({ project, nav }: { project: Project; nav: Nav }): React
   const [view, setView] = useState<VendorView>('team')
   return (
     <div className="page">
-      <header className="stack tight" style={{ gap: 2 }}>
-        <h1 className="display">{t('customer.team.title')}</h1>
-        <span className="small">{t('customer.team.hint')}</span>
+      <header className="vendors-head">
+        {view === 'find' && (
+          <button className="back-link" data-vendors-back onClick={() => setView('team')}>
+            <Icon name="back" size={18} />
+            {t('customer.team.title')}
+          </button>
+        )}
+        <h1 className="display">{t(view === 'team' ? 'customer.team.title' : 'customer.team.find_title')}</h1>
+        <span className="small">{t(view === 'team' ? 'customer.team.hint' : 'customer.team.find_hint')}</span>
       </header>
-      <div className="seg pill" role="tablist" aria-label={t('customer.team.title')}>
-        {(['team', 'find'] as const).map((v) => (
-          <button key={v} role="tab" aria-selected={view === v} onClick={() => setView(v)}>{t(v === 'team' ? 'customer.team.my_team' : 'customer.team.find')}</button>
-        ))}
-      </div>
       {view === 'team' ? (
-        <TeamList project={project} nav={nav} />
+        <>
+          <TeamList project={project} nav={nav} />
+          <button className="find-more" data-find-more onClick={() => setView('find')}>
+            <span className="icon-tile blue"><Icon name="search" size={20} /></span>
+            <span className="grow stack tight" style={{ gap: 1 }}>
+              <span className="item-title">{t('customer.team.find_title')}</span>
+              <span className="small">{t('customer.team.find_hint')}</span>
+            </span>
+            <Icon name="next" size={18} />
+          </button>
+        </>
       ) : (
         <Browse project={project} nav={nav} />
       )}
+
     </div>
   )
 }

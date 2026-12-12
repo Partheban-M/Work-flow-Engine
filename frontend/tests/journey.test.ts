@@ -153,4 +153,23 @@ describe('Progress tracking and gallery', () => {
     const steps = months.reduce((n, m) => n + m.steps_done.length, 0)
     expect(steps).toBe(project(data).tasks.filter((x) => x.rework_of === null && x.state === 'done').length)
   })
+
+  it('monthly report: payments made, stages started and late steps add up', () => {
+    const data = fresh()
+    const p = project(data)
+    const months = monthlySummaries(data, p, NOW)
+    const paid = p.payments.filter((x) => x.status === 'confirmed' && x.confirmed_at).length
+    expect(months.reduce((n, m) => n + m.payments_made, 0)).toBe(paid)
+    const started = stageTimeline(data, p).filter((s) => s.started).length
+    expect(months.reduce((n, m) => n + m.stages_started.length, 0)).toBe(started)
+    for (const m of months) expect(m.late).toBeGreaterThanOrEqual(0)
+    // a step due last week and still open is late in its month
+    const open = p.tasks.find((x) => x.rework_of === null && x.state !== 'done' && x.state !== 'cancelled' && (!x.when.due || x.when.due > NOW))!
+    const december = (): number => monthlySummaries(data, p, NOW).find((m) => m.key === '2026-12')!.late
+    const before = december()
+    open.when.due = new Date(2026, 11, 4, 18, 0, 0).toISOString()
+    expect(december()).toBe(before + 1)
+
+  })
 })
+
