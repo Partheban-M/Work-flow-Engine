@@ -100,25 +100,22 @@ export function AssistantSheet({ project, viewer, language, onGo, onClose }: { p
         ))}
       </div>
 
-      {voice?.ready ? (
-        <VoiceBar language={language} hint={t('assistant.voice_hint')} onResult={(said) => void ask(said)} />
-      ) : (
-        voice && (
-          <p className="small" data-voice-fallback>
-            <Icon name="mic" size={16} /> {t('assistant.no_mic')} {voice.next_step}
-          </p>
-        )
+      {voice && !voice.ready && (
+        <p className="small" data-voice-fallback>
+          <Icon name="mic" size={16} /> {t('assistant.no_mic')} {voice.next_step}
+        </p>
       )}
 
       <form
-        className="row"
-        style={{ position: 'sticky', bottom: 0, background: 'var(--surface)', paddingTop: 8 }}
+        className="ask-bar"
+        style={{ position: 'sticky', bottom: 0 }}
         onSubmit={(e) => {
           e.preventDefault()
           void ask(text)
         }}
       >
         <input className="input grow" value={text} maxLength={300} placeholder={t('assistant.type')} aria-label={t('assistant.type')} onChange={(e) => setText(e.target.value)} />
+        {voice?.ready && <VoiceBar language={language} hint={t('assistant.voice_hint')} onResult={(said) => void ask(said)} compact />}
         <button className="btn primary" type="submit" disabled={!text.trim()}>
           <Icon name="send" size={20} />
           {t('assistant.send')}

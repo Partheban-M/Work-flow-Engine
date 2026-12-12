@@ -29,6 +29,13 @@ export function dayInline(iso: string, now: Date): string {
   return dayFmt.format(new Date(iso))
 }
 
+/** "11:00", "AM": a time split for the small time badges on Home */
+export function clockParts(iso: string): [string, string] {
+  const d = new Date(iso)
+  const h = d.getHours()
+  return [`${h % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')}`, h < 12 ? 'AM' : 'PM']
+}
+
 export function clock(iso: string): string {
   return timeFmt.format(new Date(iso)).replace(':00', '').toLowerCase()
 }

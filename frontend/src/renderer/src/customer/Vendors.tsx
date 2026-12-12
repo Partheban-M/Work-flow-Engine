@@ -18,13 +18,17 @@ export function Vendors({ project, nav }: { project: Project; nav: Nav }): React
   const [view, setView] = useState<VendorView>('team')
   return (
     <div className="page">
-      <h1 className="display">{t('customer.team.title')}</h1>
-      <PickOne options={['team', 'find'] as const} value={view} onChange={setView} labelOf={(v) => t(v === 'team' ? 'customer.team.my_team' : 'customer.team.find')} />
+      <header className="stack tight" style={{ gap: 2 }}>
+        <h1 className="display">{t('customer.team.title')}</h1>
+        <span className="small">{t('customer.team.hint')}</span>
+      </header>
+      <div className="seg pill" role="tablist" aria-label={t('customer.team.title')}>
+        {(['team', 'find'] as const).map((v) => (
+          <button key={v} role="tab" aria-selected={view === v} onClick={() => setView(v)}>{t(v === 'team' ? 'customer.team.my_team' : 'customer.team.find')}</button>
+        ))}
+      </div>
       {view === 'team' ? (
-        <>
-          <p className="small">{t('customer.team.hint')}</p>
-          <TeamList project={project} nav={nav} />
-        </>
+        <TeamList project={project} nav={nav} />
       ) : (
         <Browse project={project} nav={nav} />
       )}

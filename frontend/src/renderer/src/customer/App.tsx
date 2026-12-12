@@ -49,6 +49,8 @@ export interface Nav {
   /** jump to what a notification is about */
   follow(n: Notification): void
   stage(stageId: string): void
+  /** My Journey, on its roadmap or gallery */
+  journey(view: JourneyView): void
   payment(paymentId: string): void
   paper(documentId: string): void
 }
@@ -102,24 +104,28 @@ export function App(): ReactNode {
 
   if (creating) {
     return (
-      <>
-        <Onboarding
-          onBack={() => setCreating(false)}
-          onDone={(id) => {
-            pick(id, null)
-            setCreating(false)
-          }}
-        />
+      <div className="app customer">
+        <main className="screen">
+          <Onboarding
+            onBack={() => setCreating(false)}
+            onDone={(id) => {
+              pick(id, null)
+              setCreating(false)
+            }}
+          />
+        </main>
         <Toasts />
-      </>
+      </div>
     )
   }
   if (!viewer || !project) {
     return (
-      <>
-        <Welcome onPick={pick} onNew={() => setCreating(true)} />
+      <div className="app customer">
+        <main className="screen">
+          <Welcome onPick={pick} onNew={() => setCreating(true)} />
+        </main>
         <Toasts />
-      </>
+      </div>
     )
   }
 
@@ -141,6 +147,10 @@ export function App(): ReactNode {
     vendor: (id, focus = null) => setVendorOpen({ id, focus }),
     inbox: (category) => setInbox(category ?? 'all'),
     stage: setStageOpen,
+    journey: (view) => {
+      setJourneyView(view)
+      setTab('roadmap')
+    },
     payment: setPaymentOpen,
     paper: setPaperOpen,
     follow: (n) => {
@@ -183,7 +193,7 @@ export function App(): ReactNode {
   }
 
   return (
-    <div className="app">
+    <div className="app customer">
       <SwatchDefs />
       <main className="screen" key={tab}>
         {tab === 'home' && <Home viewer={viewer} project={project} nav={nav} />}

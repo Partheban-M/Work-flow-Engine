@@ -9,14 +9,12 @@ import { Art } from '@ui/art'
 import { Avatar } from '@ui/people'
 import type { Nav } from './App'
 import { Segments, personOn, trackLine } from './Tracks'
-import { PickOne } from '@ui/kit'
-import { CurrentStageCard, GalleryView, JOURNEY_VIEWS, ProgressView, StageList, StageSheet, StageStrip, TodayTodos, type JourneyView } from './Journey'
+import { GalleryView, StageRoad, StageSheet, SummaryStrip, TodayTodos, WeeklyCard, type JourneyView } from './Journey'
 
 const PAD = 58 // space left and right of the road
 const ROW = 164 // distance between two rows of the road
 const TOP = 78 // room above the first row for the stage flag
 const BEND = 46 // how far a U-turn swings out
-const WIDE = 900 // from this page width, all tracks are drawn side by side
 
 interface Stop {
   id: string
@@ -79,61 +77,44 @@ export function Roadmap({
   onView?: (view: JourneyView) => void
 }): ReactNode {
   const { data } = useStore()
-  const [page, pageWidth] = useWidth<HTMLDivElement>()
   const [ownView, setOwnView] = useState<JourneyView>('map')
   const view = shownView ?? ownView
   const setView = onView ?? setOwnView
   const [stageId, setStageId] = useState<string | null>(null)
+  const [everyStep, setEveryStep] = useState(false)
+  // "stages" and "progress" (from the assistant) open the roadmap at that part
+  useEffect(() => {
+    const target = view === 'progress' ? '[data-weekly]' : view === 'stages' ? '[data-stage-road]' : null
+    if (target) document.querySelector(target)?.scrollIntoView({ block: 'start' })
+  }, [view])
   const journey = data ? journeyFor(data, project) : undefined
   if (!data || !journey) return null
 
   const tracks = trackSummaries(data, project)
-  const wide = pageWidth >= WIDE && tracks.length > 1
   // open the track that needs attention first, otherwise the first one that is under way
   const fallback = tracks.find((x) => x.blocked) ?? tracks.find((x) => x.active.length > 0) ?? tracks[0]
   const selected = tracks.find((x) => x.id === trackId) ?? fallback
   const legend: RoadmapStatus[] = ['done', 'current', 'next', 'blocked', 'upcoming']
+  const tab = view === 'gallery' ? 'gallery' : 'map'
 
   return (
-    <div className="page wide" ref={page}>
-      <header className="stack tight">
-        <h1 className="display">{lt(journey.title)}</h1>
+    <div className="page">
+      <header className="stack tight" style={{ gap: 2 }}>
+        <h1 className="display">{t('customer.tabs.roadmap')}</h1>
+        <span className="small">{lt(journey.title)}</span>
       </header>
 
-      <CurrentStageCard project={project} onOpen={setStageId} />
-      <PickOne<JourneyView> options={JOURNEY_VIEWS} value={view} onChange={setView} labelOf={(v) => t(`customer.journey.views.${v}`)} />
+      <SummaryStrip project={project} />
+      <div className="seg pill" role="tablist" aria-label={t('customer.tabs.roadmap')}>
+        {(['map', 'gallery'] as const).map((v) => (
+          <button key={v} role="tab" aria-selected={tab === v} data-journey-view={v} onClick={() => setView(v)}>{t(`customer.journey.switch.${v}`)}</button>
+        ))}
+      </div>
 
-      {view === 'stages' && <StageList project={project} onOpen={setStageId} />}
-      {view === 'progress' && <ProgressView project={project} onOpen={setStageId} />}
-      {view === 'gallery' && <GalleryView project={project} />}
       {stageId && <StageSheet project={project} viewer={viewer} stageId={stageId} onStage={setStageId} onClose={() => setStageId(null)} nav={nav} />}
+      {tab === 'gallery' && <GalleryView project={project} />}
 
-      {view === 'map' && (
-      <>
-      <TodayTodos project={project} viewer={viewer} nav={nav} />
-      <StageStrip project={project} onOpen={setStageId} />
-      <header className="stack tight">
-        <div className="row wrap" style={{ gap: 8 }}>
-          {tracks.length > 1 && <span className="strong">{t('customer.tracks.together', { n: tracks.length })}</span>}
-          <span className="chip demo">{t('common.demo_tag')}</span>
-        </div>
-        <div className="legend">
-          {legend.map((s) => (
-            <span key={s} className={s}><i />{t(`customer.roadmap.legend.${s}`)}</span>
-          ))}
-        </div>
-      </header>
-
-      {wide ? (
-        <div className="lanes wide" style={{ gridTemplateColumns: `repeat(${tracks.length}, minmax(0, 1fr))` }}>
-          {tracks.map((track) => (
-            <section key={track.id} className="lane-col">
-              <Lane track={track} project={project} selected={false} />
-              <TrackRoad project={project} stages={track.stages} nav={nav} focus={false} />
-            </section>
-          ))}
-        </div>
-      ) : (
+      {tab === 'map' && (
         <>
           {tracks.length > 1 && (
             <div className="lanes">
@@ -142,11 +123,32 @@ export function Roadmap({
               ))}
             </div>
           )}
-          <p className="small">{t('customer.roadmap.hint')}</p>
-          <TrackRoad key={selected.id} project={project} stages={selected.stages} nav={nav} focus />
+          <p className="small">{t('customer.journey.road.tap')}</p>
+          <StageRoad key={selected.id} project={project} trackId={selected.id} onOpen={setStageId} />
+          <TodayTodos project={project} viewer={viewer} nav={nav} />
+          <WeeklyCard project={project} />
+
+          <section className="stack">
+            <button className="btn outline block" aria-expanded={everyStep} data-every-step onClick={() => setEveryStep(!everyStep)}>
+              <Icon name="road" size={20} />
+              {t(everyStep ? 'customer.journey.road.hide_steps' : 'customer.journey.road.every_step')}
+            </button>
+            {everyStep && (
+              <>
+                <div className="row wrap" style={{ gap: 8 }}>
+                  <span className="chip demo">{t('common.demo_tag')}</span>
+                </div>
+                <div className="legend">
+                  {legend.map((s) => (
+                    <span key={s} className={s}><i />{t(`customer.roadmap.legend.${s}`)}</span>
+                  ))}
+                </div>
+                <p className="small">{t('customer.roadmap.hint')}</p>
+                <TrackRoad key={selected.id} project={project} stages={selected.stages} nav={nav} focus={false} />
+              </>
+            )}
+          </section>
         </>
-      )}
-      </>
       )}
     </div>
   )

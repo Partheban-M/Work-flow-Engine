@@ -1,7 +1,7 @@
 // My Journey: current stage, today's to-dos with subtasks, stage timeline and
 // stage sheet (papers and photos), progress tracking and the progress gallery.
 import { useState, type ReactNode } from 'react'
-import type { Project, SitePhoto, Task } from '@shared/types'
+import type { Partner, Project, SitePhoto, Task } from '@shared/types'
 import { lt, t } from '@shared/strings'
 import { homeSummary, journeyFor, partnerById, type Viewer } from '@shared/engine/selectors'
 import {
@@ -18,12 +18,14 @@ import {
 import { partnerName } from '@shared/engine/util'
 import { useStore } from '../store'
 import { port } from '../port'
-import { Field, PickOne, Photo, Sheet } from '@ui/kit'
+import { Field, Photo, Sheet } from '@ui/kit'
 import { PaperRows, PaperSheet } from './Money'
 import { Icon } from '@ui/icons'
 import { Art } from '@ui/art'
 import { dayName, dueLabel, timeRange } from '@ui/format'
 import type { Nav } from './App'
+import { Avatar } from '@ui/people'
+import { roleLabel } from './Team'
 
 export type JourneyView = 'map' | 'stages' | 'progress' | 'gallery'
 export const JOURNEY_VIEWS: JourneyView[] = ['map', 'stages', 'progress', 'gallery']
@@ -72,6 +74,93 @@ export function CurrentStageCard({ project, onOpen }: { project: Project; onOpen
         {t('customer.journey.open_stage')}
         <Icon name="next" size={18} />
       </button>
+    </section>
+  )
+}
+
+/** One line on top of My Journey: how much is done, how many stages are left, and the ready date. */
+export function SummaryStrip({ project }: { project: Project }): ReactNode {
+  const { data, now } = useStore()
+  if (!data) return null
+  const summary = homeSummary(project)
+  const stages = stageTimeline(data, project)
+  const main = stages.filter((s) => s.track_id === stages[0]?.track_id)
+  const left = main.filter((s) => s.status !== 'done').length
+  return (
+    <div className="summary-strip" data-summary>
+      <b>{t('customer.journey.road.pct_done', { percent: summary.percent })}</b>
+      <span className="dot" />
+      <span>{t('customer.journey.road.left', { n: left })}</span>
+      <span className="dot" />
+      <span>{summary.handover ? t('customer.journey.road.ready_by', { day: dayName(summary.handover, now) }) : t('customer.home.hero.ready_unknown')}</span>
+    </div>
+  )
+}
+
+/**
+ * The road, top to bottom, one stop per stage: green ticks behind you, the blue pin where
+ * the house is now, an amber or red pin with a note where work is held up, grey stops ahead.
+ */
+export function StageRoad({ project, trackId, onOpen }: { project: Project; trackId: string; onOpen: (stageId: string) => void }): ReactNode {
+  const { data, now } = useStore()
+  if (!data) return null
+  const stages = stageTimeline(data, project).filter((s) => s.track_id === trackId)
+  const firstAhead = stages.find((s) => s.status === 'upcoming')
+  return (
+    <ol className="road-v" data-stage-road aria-label={t('customer.journey.stage_nav')}>
+      {stages.map((stage) => {
+        const tasks = project.tasks.filter((x) => x.stage_id === stage.id && x.state !== 'cancelled')
+        const stuck = tasks.find((x) => x.state === 'rework') ?? tasks.find((x) => x.state === 'blocked')
+        const stopped = stage.status === 'blocked' && stuck?.state === 'rework'
+        const word = stage.status === 'done' ? 'done' : stage.status === 'current' ? 'now' : stage.status === 'blocked' ? 'blocked' : stage === firstAhead ? 'next' : 'later'
+        return (
+          <li key={stage.id} className={`${stage.status} ${stopped ? 'stopped' : ''}`} data-stage={stage.id}>
+            <span className="node" aria-hidden="true">
+              {stage.status === 'done' ? <Icon name="check" size={20} /> : stage.status === 'current' ? <Icon name="pin" size={20} /> : stage.status === 'blocked' ? '!' : stage.index}
+            </span>
+            <button className="stage-card" onClick={() => onOpen(stage.id)}>
+              <span className="stage-name">
+                <span className="grow">{lt(stage.title)}</span>
+                {stage.status === 'current' ? <span className="now-pill">{t('customer.journey.road.now')}</span> : <span className={`chip ${word === 'next' || word === 'later' ? 'upcoming' : word}`}>{t(`customer.journey.road.${word}`)}</span>}
+              </span>
+              {stage.status === 'blocked' && (
+                <span className="warn-banner">
+                  <Icon name="alert" size={16} />
+                  <span>{stuck ? t(stopped ? 'customer.journey.road.stopped' : 'customer.journey.road.held', { title: lt(stuck.title) }) : t('customer.journey.road.held_hint')}</span>
+                </span>
+              )}
+              <span className="small">{stageDates(stage, now)}</span>
+              {stage.status !== 'upcoming' && stage.status !== 'done' && (
+                <span className="progress" style={{ height: 6 }}><i style={{ width: `${stage.total ? Math.round((stage.done / stage.total) * 100) : 0}%`, background: 'var(--blue)' }} /></span>
+              )}
+              <span className="tiny">{t('customer.journey.stage_steps', { done: stage.done, total: stage.total })}</span>
+            </button>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+/** Steps finished week by week, as small bars. */
+export function WeeklyCard({ project }: { project: Project }): ReactNode {
+  const { now } = useStore()
+  const weeks = weeklyProgress(project, now.toISOString())
+  const most = Math.max(1, ...weeks.map((w) => w.steps_done))
+  return (
+    <section className="card stack" data-weekly>
+      <div className="section-title" style={{ marginBottom: 0 }}><h2>{t('customer.journey.weekly')}</h2></div>
+      <p className="tiny">{t('customer.journey.weekly_hint')}</p>
+      <div className="weeks" role="list">
+        {weeks.map((week) => (
+          <div key={week.start} className="week" role="listitem" aria-label={`${t('customer.journey.week_of', { day: shortFmt.format(new Date(week.start)) })}: ${t('customer.journey.week_steps', { n: week.steps_done })}, ${t('customer.journey.week_photos', { n: week.photos })}`}>
+            <span className="strong">{week.steps_done}</span>
+            <span className="bar"><i style={{ height: `${(week.steps_done / most) * 100}%` }} /></span>
+            <span className="tiny">{shortFmt.format(new Date(week.start))}</span>
+            <span className="tiny">{t('customer.journey.week_photos', { n: week.photos })}</span>
+          </div>
+        ))}
+      </div>
     </section>
   )
 }
@@ -255,67 +344,135 @@ export function StageSheet({
     }
   }
 
+  const pct = stage.total === 0 ? 0 : Math.round((stage.done / stage.total) * 100)
+  // who is doing this stage: everyone assigned to its work, contractor first
+  const people = [...new Set(tasks.map((x) => x.who.assignee_id).filter((id): id is string => !!id))]
+    .map((id) => partnerById(data, id))
+    .filter((p): p is Partner => !!p)
+  const OPEN = new Set(['ready', 'assigned', 'accepted', 'in_progress', 'awaiting_review', 'rework', 'blocked'])
+  const mine = tasks.filter((x) => x.actor_role === 'customer' && OPEN.has(x.state))
+  const go = (fn: () => void): void => {
+    onClose()
+    fn()
+  }
+
   return (
     <Sheet title={lt(stage.title)} onClose={onClose}>
-      <div className="row">
-        <span className="small grow">{t('customer.roadmap.stage', { n: stage.index, total: stage.of, title: lt(stage.title) })}</span>
-        <StageChip stage={stage} />
+      <div className="stage-top" data-stage-top>
+        <div className="row wrap" style={{ gap: 8 }}>
+          {stage.status === 'current' && <span className="now-pill">{t('customer.journey.road.here')}</span>}
+          <span className="small grow">{t('customer.roadmap.stage', { n: stage.index, total: stage.of, title: lt(stage.title) })}</span>
+          <StageChip stage={stage} />
+        </div>
+        <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+          <i style={{ width: `${pct}%` }} />
+        </div>
+        <div className="row wrap" style={{ gap: 8 }}>
+          <span className="strong grow">{t('customer.journey.road.pct_done', { percent: pct })}</span>
+          <span className="small">{t('customer.journey.stage_steps', { done: stage.done, total: stage.total })}</span>
+        </div>
+        <span className="tiny">{stageDates(stage, now)}{count.total > 0 ? ` · ${t('customer.journey.subtasks', count)}` : ''}</span>
+        <div className="sheet-actions">
+          <button className="btn outline sm" disabled={!prev} onClick={() => prev && onStage(prev.id)}>
+            <Icon name="back" size={18} />
+            {t('customer.journey.prev')}
+          </button>
+          <button className="btn outline sm" disabled={!next} onClick={() => next && onStage(next.id)}>
+            {t('customer.journey.next')}
+            <Icon name="next" size={18} />
+          </button>
+        </div>
       </div>
-      <div className="sheet-actions">
-        <button className="btn outline sm" disabled={!prev} onClick={() => prev && onStage(prev.id)}>
-          <Icon name="back" size={18} />
-          {t('customer.journey.prev')}
-        </button>
-        <button className="btn outline sm" disabled={!next} onClick={() => next && onStage(next.id)}>
-          {t('customer.journey.next')}
-          <Icon name="next" size={18} />
-        </button>
-      </div>
-      <dl className="facts">
-        <dt>{t('customer.roadmap.when')}</dt>
-        <dd>{stageDates(stage, now)}</dd>
-        <dt>{t('customer.journey.steps')}</dt>
-        <dd>{t('customer.journey.stage_steps', { done: stage.done, total: stage.total })}</dd>
-        {count.total > 0 && (
-          <>
-            <dt>{t('customer.journey.ticked')}</dt>
-            <dd>{t('customer.journey.subtasks', count)}</dd>
-          </>
-        )}
-      </dl>
+
+      {people.length > 0 && (
+        <section data-responsible>
+          <div className="section-title"><h2>{t('customer.journey.road.responsible')}</h2></div>
+          <div className="who-cards">
+            {people.map((p) => (
+              <div key={p.id} className="who">
+                <button className="row grow" style={{ background: 'none', border: 0, padding: 0, textAlign: 'left' }} onClick={() => go(() => nav.vendor(p.id))}>
+                  <Avatar id={p.id} name={p.name} role={p.role} size={42} />
+                  <span className="grow stack tight" style={{ gap: 1 }}>
+                    <span className="item-title">{p.name}</span>
+                    <span className="small" style={{ color: 'var(--blue)', fontWeight: 650 }}>{roleLabel(p)}</span>
+                  </span>
+                </button>
+                <button className="call-btn" data-call={p.id} onClick={() => go(() => nav.vendor(p.id, 'call'))}>
+                  <Icon name="phone" size={16} />
+                  {t('customer.team.call')}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section>
-        <div className="section-head"><h2>{t('customer.journey.steps')}</h2></div>
-        <div className="list">
+        <div className="section-title"><h2>{t('customer.journey.road.happening')}</h2></div>
+        <div className="happening">
           {steps.map((step) => {
             const status = project.roadmap_progress[step.id] ?? 'upcoming'
             const task = tasks.find((x) => x.step_id === step.id && x.rework_of === null)
             const sub = task ? subtaskCount([task]) : { done: 0, total: 0 }
+            const word = status === 'done' ? 'done' : status === 'current' ? 'now' : status === 'blocked' ? 'blocked' : 'next'
             return (
               <button
                 key={step.id}
                 className="item"
                 disabled={!task}
-                onClick={() => {
-                  if (!task) return
-                  onClose()
-                  nav.openTask(task.id)
-                }}
+                onClick={() => task && go(() => nav.openTask(task.id))}
               >
-                <Icon name={step.kind} />
+                <span className={`mark ${status}`}>{status === 'done' ? <Icon name="check" size={14} /> : status === 'blocked' ? '!' : null}</span>
                 <span className="grow stack tight" style={{ gap: 2 }}>
-                  <span className="item-title">{lt(step.title)}</span>
+                  <span className={status === 'current' ? 'item-title' : ''} style={{ fontWeight: status === 'current' ? 700 : 550 }}>{lt(step.title)}</span>
                   {sub.total > 0 && <span className="tiny">{t('customer.journey.subtasks', sub)}</span>}
                 </span>
-                <span className={`chip ${status === 'upcoming' ? '' : status}`}>{t(`customer.roadmap.legend.${status}`)}</span>
+                <span className={`chip ${word === 'now' ? 'current' : word === 'next' ? 'upcoming' : word}`}>{t(`customer.journey.road.${word}`)}</span>
               </button>
             )
           })}
         </div>
       </section>
 
+      {mine.length > 0 && (
+        <section className="action-today" data-stage-action>
+          <div className="section-title" style={{ marginBottom: 0 }}>
+            <Icon name="alert" size={18} />
+            <h2>{t('customer.journey.road.action_today')}</h2>
+          </div>
+          {mine.map((task) => {
+            const due = dueLabel(task.when.due, now)
+            return (
+              <button key={task.id} className={`action-card ${due.tone === 'late' ? 'urgent' : ''}`} onClick={() => go(() => nav.openTask(task.id))}>
+                <span className="icon-tile"><Icon name={task.kind} size={20} /></span>
+                <span className="grow stack tight" style={{ gap: 2 }}>
+                  <span className="action-title">{lt(task.title)}</span>
+                  <span className="small">{due.text}</span>
+                </span>
+                <span className={`pill-btn ${due.tone === 'late' ? 'red' : 'amber'}`}>{t('customer.home.action.open')}</span>
+              </button>
+            )
+          })}
+        </section>
+      )}
+
       <section className="stack tight">
-        <div className="section-head">
+        <div className="section-title">
+          <h2>{t('customer.journey.road.papers')}</h2>
+          <span className="count">{papers.length}</span>
+        </div>
+        {papers.length === 0 ? <p className="small">{t('customer.journey.papers_empty')}</p> : <PaperRows project={project} papers={papers} onOpen={setPaperId} />}
+        <Field label={t('customer.journey.paper_name')} hint={t('customer.journey.paper_name_hint')}>
+          <input value={paperName} onChange={(e) => setPaperName(e.target.value)} />
+        </Field>
+        <button className="btn outline" disabled={busy} onClick={() => void addPaper()}>
+          <Icon name="document" />
+          {t('customer.journey.add_paper')}
+        </button>
+      </section>
+
+      <section className="stack tight">
+        <div className="section-title">
           <h2>{t('customer.journey.photos')}</h2>
           <span className="count">{photos.length}</span>
         </div>
@@ -326,21 +483,6 @@ export function StageSheet({
         <button className="btn outline" disabled={busy} onClick={() => void addPhoto()}>
           <Icon name="camera" />
           {t('customer.journey.add_photo')}
-        </button>
-      </section>
-
-      <section className="stack tight">
-        <div className="section-head">
-          <h2>{t('customer.journey.papers')}</h2>
-          <span className="count">{papers.length}</span>
-        </div>
-        {papers.length === 0 ? <p className="small">{t('customer.journey.papers_empty')}</p> : <PaperRows project={project} papers={papers} onOpen={setPaperId} />}
-        <Field label={t('customer.journey.paper_name')} hint={t('customer.journey.paper_name_hint')}>
-          <input value={paperName} onChange={(e) => setPaperName(e.target.value)} />
-        </Field>
-        <button className="btn outline" disabled={busy} onClick={() => void addPaper()}>
-          <Icon name="document" />
-          {t('customer.journey.add_paper')}
         </button>
       </section>
     </Sheet>
@@ -448,7 +590,11 @@ export function GalleryView({ project }: { project: Project }): ReactNode {
   if (!data) return null
   return (
     <div className="stack">
-      <PickOne<GalleryMode> options={['daily', 'weekly', 'monthly']} value={mode} onChange={setMode} labelOf={(m) => t(`customer.journey.gallery_views.${m}`)} />
+      <div className="seg pill" role="tablist" aria-label={t('customer.journey.views.gallery')}>
+        {(['daily', 'weekly', 'monthly'] as GalleryMode[]).map((m) => (
+          <button key={m} role="tab" aria-selected={mode === m} data-gallery-mode={m} onClick={() => setMode(m)}>{t(`customer.journey.gallery_tabs.${m}`)}</button>
+        ))}
+      </div>
       {project.site_photos.length === 0 && mode !== 'monthly' && <p className="small">{t('customer.journey.gallery_empty')}</p>}
       {mode === 'daily' &&
         photosByDay(project).map((group) => (
@@ -472,12 +618,21 @@ export function GalleryView({ project }: { project: Project }): ReactNode {
         ))}
       {mode === 'monthly' &&
         monthlySummaries(data, project).map((month, i) => (
-          <section key={month.key} className="card stack">
+          <section key={month.key} className="card stack month-card" data-month={month.key}>
+            <span className="eyebrow">{t('customer.journey.month_summary', { month: monthFmt.format(new Date(month.start)) })}</span>
             <div className="row">
-              <h2 className="grow">{monthFmt.format(new Date(month.start))}</h2>
-              <span className="chip">{month.steps_done.length}</span>
+              <h2 className="title grow">{t(month.steps_done.length > 0 ? 'customer.journey.month_good' : 'customer.journey.month_quiet')}</h2>
+              <span className="chip done">{month.steps_done.length}</span>
             </div>
-            <span className="small">{t(i === 0 ? 'customer.journey.month_percent_now' : 'customer.journey.month_percent', { percent: month.percent })}</span>
+            <div className="stack tight">
+              <div className="row"><span className="small grow">{t(i === 0 ? 'customer.journey.month_percent_now' : 'customer.journey.month_percent', { percent: month.percent })}</span><span className="strong">{month.percent}%</span></div>
+              <div className="progress"><i style={{ width: `${month.percent}%` }} /></div>
+            </div>
+            <div className="stack tight">
+              <span className="stat-row"><span className="icon-tile green" style={{ width: 28, height: 28, borderRadius: 8 }}><Icon name="check" size={16} /></span>{t('customer.journey.month_steps', { n: month.steps_done.length })}</span>
+              <span className="stat-row"><span className="icon-tile violet" style={{ width: 28, height: 28, borderRadius: 8 }}><Icon name="document" size={16} /></span>{t('customer.journey.month_papers', { n: month.documents.length })}</span>
+              <span className="stat-row"><span className="icon-tile blue" style={{ width: 28, height: 28, borderRadius: 8 }}><Icon name="camera" size={16} /></span>{t('customer.journey.month_photos', { n: month.photos.length })}</span>
+            </div>
             {month.stages_done.length > 0 && (
               <div className="stack tight">
                 <span className="strong">{t('customer.journey.month_stages')}</span>
@@ -497,13 +652,7 @@ export function GalleryView({ project }: { project: Project }): ReactNode {
                 </ul>
               )}
             </div>
-            <span className="small">{t('customer.journey.month_papers', { n: month.documents.length })}</span>
-            {month.photos.length > 0 && (
-              <div className="stack tight">
-                <span className="strong">{t('customer.journey.month_photos', { n: month.photos.length })}</span>
-                <PhotoGrid photos={month.photos.slice(0, 4)} />
-              </div>
-            )}
+            {month.photos.length > 0 && <PhotoGrid photos={month.photos.slice(0, 4)} />}
           </section>
         ))}
     </div>

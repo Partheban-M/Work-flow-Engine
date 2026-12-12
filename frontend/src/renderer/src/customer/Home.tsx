@@ -3,18 +3,20 @@ import type { Appointment, Draft, Project, Task } from '@shared/types'
 import { lt, t } from '@shared/strings'
 import { actionAlerts, customerBuckets, customerNextKey, draftsFor, homeSummary, journeyFor, liveAppointments, openIssues, partnerById, todaySchedule, todosFor, trackOfStep, trackSummaries, unread, updatesFeed, type ActionAlert, type Viewer } from '@shared/engine/selectors'
 import { FEATURES } from '@shared/features'
+import { useState } from 'react'
 import { useStore } from '../store'
 import { Empty } from '@ui/kit'
 import { Icon } from '@ui/icons'
 import { Art } from '@ui/art'
 import { Avatar, NoAvatar } from '@ui/people'
-import { ago, clock, dayInline, dayName, dueLabel, slotLabel, timeRange } from '@ui/format'
+import { ago, clock, clockParts, dayInline, dayName, dueLabel, slotLabel, timeRange } from '@ui/format'
 import type { Nav } from './App'
 import { Segments, personOn, trackLine } from './Tracks'
-import { CurrentStageCard } from './Journey'
+import { currentStage } from '@shared/engine/journey'
 
 export function Home({ viewer, project, nav }: { viewer: Viewer; project: Project; nav: Nav }): ReactNode {
   const { data, dispatch, now } = useStore()
+  const [showAll, setShowAll] = useState(false)
   if (!data) return null
 
   const nowIso = now.toISOString()
@@ -36,14 +38,18 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
   const todoCount = mine.length + proposed.length + drafts.length
   const trackArt = (task: Task): string => (journey && tracks.length > 1 ? (trackOfStep(journey, task.step_id)?.art ?? '') : '')
 
+  const stage = currentStage(data, project)
+  const held = stage?.status === 'blocked'
+  const shownAlerts = showAll ? alerts : alerts.slice(0, 3)
+  const dateLine = new Intl.DateTimeFormat('en-IN', { weekday: 'long', day: 'numeric', month: 'long' }).format(now)
+
   return (
     <div className="page">
-      <header className="head">
-        <Avatar id={viewer.id} name={viewer.name} role={viewer.member ? 'family' : 'customer'} size={52} />
+      <header className="greet">
         <div className="stack tight grow" style={{ gap: 2 }}>
-          <span className="small">{t('customer.home.hello', { name: viewer.name.split(' ')[0] })}</span>
-          <h1 className="display">{project.title}</h1>
-          {viewer.member && <span className="small">{t('customer.home.helping', { name: viewer.customer.name })}</span>}
+          <span className="date">{dateLine}</span>
+          <h1>{t('customer.home.hello', { name: viewer.name.split(' ')[0] })} 🙏</h1>
+          <span className="small">{viewer.member ? t('customer.home.helping', { name: viewer.customer.name }) : project.title}</span>
         </div>
         <button className="icon-btn" data-bell aria-label={t('inbox.title')} onClick={() => nav.inbox()}>
           <Icon name="bell" />
@@ -51,127 +57,52 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
         </button>
       </header>
 
-      <section className="card stack" aria-label={t('customer.home.summary.title')}>
-        <div className="row">
-          <h2 className="grow">{t('customer.home.summary.complete', { percent: summary.percent })}</h2>
-          <span className="small">{t('customer.home.summary.steps', { done: summary.done, total: summary.total })}</span>
-        </div>
-        <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={summary.percent}>
+      <button className="hero" data-hero aria-label={t('customer.home.summary.title')} onClick={() => stage && nav.stage(stage.id)}>
+        <span className="eyebrow">{t('customer.home.hero.eyebrow')}</span>
+        <span className="big"><b>{summary.percent}%</b>{t('customer.home.hero.ready')}</span>
+        <span className="bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={summary.percent}>
           <i style={{ width: `${summary.percent}%` }} />
-        </div>
-        <dl className="facts">
-          <dt>{t('customer.home.summary.handover')}</dt>
-          <dd>
-            {summary.handover ? dayName(summary.handover, now) : t('customer.home.summary.handover_unknown')}
-            {summary.handover && <span className="tiny" style={{ display: 'block' }}>{t('customer.home.summary.handover_basis')}</span>}
-          </dd>
-        </dl>
-      </section>
-
-      <CurrentStageCard project={project} onOpen={nav.stage} />
+        </span>
+        <span className="pills">
+          {stage && <span className={held ? 'warn' : ''}>{t(held ? 'customer.home.hero.held' : 'customer.home.hero.now', { stage: lt(stage.title) })}</span>}
+          <span>{summary.handover ? t('customer.home.hero.ready_by', { day: dayName(summary.handover, now) }) : t('customer.home.hero.ready_unknown')}</span>
+        </span>
+        <span className="sub">{t('customer.home.summary.steps', { done: summary.done, total: summary.total })}</span>
+      </button>
 
       <section>
-        <div className="section-head">
+        <div className="section-title">
+          <Icon name="alert" size={18} />
           <h2>{t('customer.home.action.title')}</h2>
           <span className="count">{alerts.length}</span>
-          <button className="btn quiet sm" onClick={() => nav.inbox('delay')}>{t('inbox.title')}</button>
         </div>
         {alerts.length === 0 ? (
           <p className="small">{t('customer.home.action.empty')}</p>
         ) : (
-          <div className="stack">
-            {alerts.map((alert) => {
+          <div className="stack" style={{ gap: 10 }}>
+            {shownAlerts.map((alert) => {
               const issue = issueOf(alert)
-              const due = alert.due ? dueLabel(alert.due, now).text : ''
+              const due = alert.due ? dueLabel(alert.due, now) : null
+              const urgent = alert.critical || alert.kind === 'delay' || alert.kind === 'failed_inspection' || due?.tone === 'late'
               return (
-                <button
-                  key={alert.id}
-                  className={alert.critical ? 'banner' : 'item'}
-                  style={{ textAlign: 'left' }}
-                  onClick={() => alert.task_id && nav.openTask(alert.task_id)}
-                >
-                  <Icon name={alert.critical ? 'alert' : alert.kind} />
-                  <span className="stack tight grow">
-                    <span className="strong">{t(`customer.home.action.${alert.kind}`, { title: alert.title })}</span>
-                    <span>{issue ? t(customerNextKey(project, issue)) : due}</span>
+                <button key={alert.id} className={`action-card ${urgent ? 'urgent' : ''}`} data-alert={alert.kind} onClick={() => alert.task_id && nav.openTask(alert.task_id)}>
+                  <span className="icon-tile"><Icon name={alert.critical ? 'alert' : alert.kind === 'delay' || alert.kind === 'failed_inspection' ? 'alert' : alert.kind} size={22} /></span>
+                  <span className="stack tight grow" style={{ gap: 2 }}>
+                    <span className="action-title">{t(`customer.home.action.${alert.kind}`, { title: alert.title })}</span>
+                    <span className="small">{issue ? t(customerNextKey(project, issue)) : (due?.text ?? '')}</span>
                   </span>
-                  <span className="chip">{t('customer.home.action.open')}</span>
+                  <span className={`pill-btn ${urgent ? 'red' : 'amber'}`}>{t('customer.home.action.open')}</span>
                 </button>
               )
             })}
+            {alerts.length > 3 && (
+              <button className="link-btn" style={{ alignSelf: 'center' }} onClick={() => setShowAll(!showAll)}>
+                {showAll ? t('customer.home.action.fewer') : t('customer.home.action.more', { n: alerts.length - 3 })}
+              </button>
+            )}
           </div>
         )}
       </section>
-
-      <section>
-        <div className="section-head">
-          <h2>{t('customer.home.today.title')}</h2>
-          <span className="count">{today.length}</span>
-        </div>
-        {today.length === 0 ? (
-          <p className="small">{t('customer.home.today.empty')}</p>
-        ) : (
-          <div className="list">
-            {today.map((item) => {
-              const partner = partnerById(data, item.partner_id)
-              return (
-                <button
-                  key={item.id}
-                  className="item"
-                  disabled={item.kind === 'task' && !item.task_id}
-                  onClick={() => (item.kind === 'appointment' && item.partner_id ? nav.vendor(item.partner_id, { meeting: item.id }) : item.task_id && nav.openTask(item.task_id))}
-                >
-                  {partner ? <Avatar id={partner.id} name={partner.name} role={partner.role} size={46} /> : <NoAvatar size={46} />}
-                  <span className="grow">
-                    <span className="item-title" style={{ display: 'block' }}>
-                      {item.kind === 'appointment' ? t('customer.home.today.visit', { purpose: item.title }) : item.title}
-                    </span>
-                    <span className="small">{[timeRange(item.start, item.end), partner?.name].filter(Boolean).join(', ')}</span>
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-        )}
-      </section>
-
-      <section className="card tracks-card">
-        <div className="section-head" style={{ marginBottom: 2 }}>
-          <h2>{t(tracks.length > 1 ? 'customer.tracks.together' : 'customer.tracks.single', { n: tracks.length })}</h2>
-          <button className="btn quiet sm" onClick={() => nav.go('roadmap')}>{t('customer.tabs.roadmap')}<Icon name="next" size={18} /></button>
-        </div>
-        {tracks.map((track) => {
-          const line = trackLine(track)
-          const people = track.active.map((task) => personOn(data, project, task)).filter((p) => p !== null)
-          return (
-            <button key={track.id} className="track-row" onClick={() => nav.go('roadmap', track.id)}>
-              <Art name={track.art} size={54} />
-              <span className="grow stack tight" style={{ gap: 5 }}>
-                <span className="row" style={{ gap: 8 }}>
-                  <span className="subtitle grow">{lt(track.title)}</span>
-                  <span className="small">{t('customer.tracks.count', { done: track.done, total: track.total })}</span>
-                </span>
-                <Segments statuses={track.statuses} />
-                <span className="row" style={{ gap: 8 }}>
-                  <span className={`track-line ${line.tone} grow`}>{line.text}</span>
-                  {people[0] && <Avatar id={people[0].id} name={people[0].name} size={28} />}
-                </span>
-              </span>
-            </button>
-          )
-        })}
-      </section>
-
-      <div className="quick">
-        <button onClick={() => nav.go('roadmap')}><Art name="roadmap" size={46} />{t('customer.home.quick.roadmap')}</button>
-        <button onClick={() => nav.book()}><Art name="book" size={46} />{t('customer.home.quick.book')}</button>
-        <button onClick={() => nav.go('vendors')}><Art name="vendors" size={46} />{t('customer.home.quick.vendors')}</button>
-        <button onClick={() => nav.askChange()}><Art name="change" size={46} />{t('customer.home.quick.change')}</button>
-        <button onClick={() => nav.more('payments')}><Art name="payment" size={46} />{t('customer.home.quick.pay')}</button>
-        <button onClick={() => nav.more('papers')}><Art name="document" size={46} />{t('customer.home.quick.papers')}</button>
-        <button onClick={() => nav.go('vendors')}><Art name="team" size={46} />{t('customer.home.quick.team')}</button>
-        <button onClick={() => nav.inbox()}><Art name="inbox" size={46} />{t('customer.home.quick.notifications')}{news > 0 ? ` (${news})` : ''}</button>
-      </div>
 
       <section>
         <div className="section-head">
@@ -191,6 +122,39 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
             {mine.map((task) => (
               <TodoRow key={task.id} task={task} trackArt={trackArt(task)} onOpen={() => nav.openTask(task.id)} />
             ))}
+          </div>
+        )}
+      </section>
+
+      <section data-today>
+        <div className="section-title">
+          <Icon name="calendar" size={18} />
+          <h2>{t('customer.home.today.title')}</h2>
+          <span className="count">{today.length}</span>
+        </div>
+        {today.length === 0 ? (
+          <p className="small">{t('customer.home.today.empty')}</p>
+        ) : (
+          <div className="stack" style={{ gap: 8 }}>
+            {today.map((item) => {
+              const partner = partnerById(data, item.partner_id)
+              const [time, part] = clockParts(item.start)
+              return (
+                <button
+                  key={item.id}
+                  className="today-card"
+                  disabled={item.kind === 'task' && !item.task_id}
+                  onClick={() => (item.kind === 'appointment' && item.partner_id ? nav.vendor(item.partner_id, { meeting: item.id }) : item.task_id && nav.openTask(item.task_id))}
+                >
+                  <span className={`time-badge ${item.kind === 'task' ? 'task' : ''}`}>{time}<small>{part}</small></span>
+                  <span className="grow stack tight" style={{ gap: 2 }}>
+                    <span className="item-title">{item.kind === 'appointment' ? t('customer.home.today.visit', { purpose: item.title }) : item.title}</span>
+                    <span className="small">{[timeRange(item.start, item.end), partner?.name].filter(Boolean).join(' · ')}</span>
+                  </span>
+                  {partner ? <Avatar id={partner.id} name={partner.name} role={partner.role} size={36} /> : <NoAvatar size={36} />}
+                </button>
+              )
+            })}
           </div>
         )}
       </section>
@@ -271,6 +235,33 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
         )}
       </section>
 
+      <section className="card tracks-card">
+        <div className="section-head" style={{ marginBottom: 2 }}>
+          <h2>{t(tracks.length > 1 ? 'customer.tracks.together' : 'customer.tracks.single', { n: tracks.length })}</h2>
+          <button className="btn quiet sm" onClick={() => nav.go('roadmap')}>{t('customer.tabs.roadmap')}<Icon name="next" size={18} /></button>
+        </div>
+        {tracks.map((track) => {
+          const line = trackLine(track)
+          const people = track.active.map((task) => personOn(data, project, task)).filter((p) => p !== null)
+          return (
+            <button key={track.id} className="track-row" onClick={() => nav.go('roadmap', track.id)}>
+              <Art name={track.art} size={48} />
+              <span className="grow stack tight" style={{ gap: 5 }}>
+                <span className="row" style={{ gap: 8 }}>
+                  <span className="subtitle grow">{lt(track.title)}</span>
+                  <span className="small">{t('customer.tracks.count', { done: track.done, total: track.total })}</span>
+                </span>
+                <Segments statuses={track.statuses} />
+                <span className="row" style={{ gap: 8 }}>
+                  <span className={`track-line ${line.tone} grow`}>{line.text}</span>
+                  {people[0] && <Avatar id={people[0].id} name={people[0].name} size={28} />}
+                </span>
+              </span>
+            </button>
+          )
+        })}
+      </section>
+
       <section>
         <div className="section-head"><h2>{t('customer.home.coming')}</h2></div>
         {buckets.coming.length === 0 ? (
@@ -291,9 +282,10 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
       </section>
 
       <section>
-        <div className="section-head">
+        <div className="section-title">
+          <Icon name="bell" size={18} />
           <h2>{t('customer.home.feed.title')}</h2>
-          {feed.length > 0 && <button className="btn quiet sm" onClick={() => nav.inbox()}>{t('customer.home.feed.all')}</button>}
+          {feed.length > 0 && <button className="link-btn" onClick={() => nav.inbox()}>{t('customer.home.feed.all')}</button>}
         </div>
         {feed.length === 0 ? (
           <p className="small">{t('customer.home.feed.empty')}</p>
@@ -309,7 +301,7 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
                   nav.follow(n)
                 }}
               >
-                <Icon name={n.severity === 'critical' ? 'alert' : 'bell'} />
+                <span className={`icon-tile ${n.severity === 'critical' ? 'red' : 'green'}`} style={{ width: 34, height: 34, borderRadius: 10 }}><Icon name={n.severity === 'critical' ? 'alert' : 'check'} size={18} /></span>
                 <span className="grow">
                   <span className={n.read ? '' : 'strong'} style={{ display: 'block' }}>{n.message}</span>
                   <span className="tiny">{ago(n.at, now)}</span>
@@ -320,6 +312,15 @@ export function Home({ viewer, project, nav }: { viewer: Viewer; project: Projec
         )}
       </section>
 
+      <section>
+        <div className="section-title"><h2>{t('customer.home.quick_title')}</h2></div>
+        <div className="quick-help" data-quick-help>
+          <button onClick={() => nav.book()}><span className="icon-tile blue"><Icon name="calendar" size={22} /></span>{t('customer.home.quick.book')}</button>
+          <button onClick={() => nav.more('payments')}><span className="icon-tile amber"><Icon name="payment" size={22} /></span>{t('customer.home.quick.pay')}</button>
+          <button onClick={() => nav.more('papers')}><span className="icon-tile violet"><Icon name="document" size={22} /></span>{t('customer.home.quick.papers')}</button>
+          <button onClick={() => nav.askChange()}><span className="icon-tile green"><Icon name="edit" size={22} /></span>{t('customer.home.quick.change')}</button>
+        </div>
+      </section>
     </div>
   )
 }
@@ -332,14 +333,15 @@ function Reminders({ project, viewer }: { project: Project; viewer: Viewer }): R
     .sort((a, b) => (a.due ?? '9').localeCompare(b.due ?? '9'))
   return (
     <section data-reminders>
-      <div className="section-head">
+      <div className="section-title">
+        <Icon name="clock" size={18} />
         <h2>{t('customer.home.reminders.title')}</h2>
         <span className="count">{mine.filter((r) => !r.done).length}</span>
       </div>
       {mine.length === 0 ? (
         <p className="small">{t('customer.home.reminders.empty')}</p>
       ) : (
-        <div className="list">
+        <div className="check-card">
           {mine.map((r) => {
             const late = r.due && !r.done && new Date(r.due) < now
             return (
@@ -357,7 +359,7 @@ function Reminders({ project, viewer }: { project: Project; viewer: Viewer }): R
                   aria-label={r.text}
                   onClick={() => void dispatch({ type: 'reminder.done', project_id: project.id, reminder_id: r.id, by: viewer.id, done: !r.done }, t(r.done ? 'customer.home.reminders.undo_toast' : 'customer.home.reminders.done_toast'))}
                 >
-                  <Icon name="check" size={24} />
+                  <Icon name="check" size={18} />
                 </button>
               </div>
             )

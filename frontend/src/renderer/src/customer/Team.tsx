@@ -33,22 +33,32 @@ export function TeamList({ project, nav }: { project: Project; nav: Nav }): Reac
     return <div className="card"><Empty icon="people" title={t('customer.team.empty')} hint={t('customer.team.empty_hint')} /></div>
   }
   return (
-    <div className="list">
+    <div className="stack" style={{ gap: 12 }}>
       {team.map((p) => {
         const unread = unreadMessages(project, p.id, 'customer')
         const next = meetingsWith(project, p.id).find((a) => (a.state === 'accepted' || a.state === 'requested') && new Date(a.end) > now)
+        const { average, count } = averageRating(data, p.id)
         return (
-          <button key={p.id} className="item" data-partner={p.id} onClick={() => nav.vendor(p.id)}>
-            <Avatar id={p.id} name={p.name} role={p.role} size={50} />
-            <span className="grow stack tight" style={{ gap: 3 }}>
-              <span className="item-title">{p.name}</span>
-              <span className="chip next" style={{ alignSelf: 'flex-start' }}>{roleLabel(p)}</span>
-              <RatingLine partnerId={p.id} />
-              {next && <span className="small">{t('customer.team.next_meeting', { when: slotLabel(next.start, next.end, now, true) })}</span>}
-            </span>
-            {unread > 0 && <span className="badge">{t('customer.team.unread', { n: unread })}</span>}
-            <Icon name="next" />
-          </button>
+          <div key={p.id} className="vendor-card">
+            <button className="who-line" data-partner={p.id} onClick={() => nav.vendor(p.id)}>
+              <Avatar id={p.id} name={p.name} role={p.role} size={50} />
+              <span className="grow stack tight" style={{ gap: 2 }}>
+                <span className="item-title">{p.name}</span>
+                <span className="role-tag">{roleLabel(p)}</span>
+                <span className="star-line">
+                  {average === null ? t('team.no_ratings') : <><b>★</b> {t('team.rating_count', { average, count })}</>}
+                  {next && ` · ${t('customer.team.next_meeting', { when: slotLabel(next.start, next.end, now, true) })}`}
+                </span>
+              </span>
+              {unread > 0 && <span className="badge">{t('customer.team.unread', { n: unread })}</span>}
+              <Icon name="next" size={18} />
+            </button>
+            <div className="vendor-actions">
+              <button className="act-call" data-act="call" onClick={() => nav.vendor(p.id, 'call')}><Icon name="phone" size={16} />{t('customer.team.call')}</button>
+              <button className="act-chat" data-act="chat" onClick={() => nav.vendor(p.id, 'chat')}><Icon name="sms" size={16} />{t('customer.team.chat')}</button>
+              <button className="act-book" data-act="book" onClick={() => nav.vendor(p.id, 'meet')}><Icon name="calendar" size={16} />{t('customer.team.book_visit')}</button>
+            </div>
+          </div>
         )
       })}
     </div>
@@ -82,7 +92,7 @@ export function TeamProfile({ partner, project, viewer, focus, onClose }: { part
       <div className="who-card">
         <Avatar id={partner.id} name={partner.name} role={partner.role} size={56} />
         <div className="grow stack tight" style={{ gap: 4 }}>
-          <span className="chip next" style={{ alignSelf: 'flex-start' }}>{roleLabel(partner)}</span>
+          <span className="chip role" style={{ alignSelf: 'flex-start' }}>{roleLabel(partner)}</span>
           <RatingLine partnerId={partner.id} />
         </div>
       </div>
@@ -94,7 +104,7 @@ export function TeamProfile({ partner, project, viewer, focus, onClose }: { part
           {t('customer.team.chat')}
           {unread > 0 && <span className="badge">{unread}</span>}
         </button>
-        <button className="btn primary" onClick={() => setOpen('meet')}><Icon name="calendar" size={20} />{t('customer.team.book')}</button>
+        <button className="btn primary" onClick={() => setOpen('meet')}><Icon name="calendar" size={20} />{t('customer.team.book_visit')}</button>
       </div>
 
       <dl className="facts">
@@ -240,6 +250,8 @@ function CallSheet({ partner, project, viewer, onClose }: { partner: Partner; pr
 }
 
 /** Book a meeting: pick a day, then one of the times the partner marked free. Nothing else can be picked. */
+const shortDay = new Intl.DateTimeFormat('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })
+
 function MeetingSheet({ partner, project, viewer, onClose }: { partner: Partner; project: Project; viewer: Viewer; onClose: () => void }): ReactNode {
   const { data, dispatch, now } = useStore()
   const nowIso = now.toISOString()
@@ -276,18 +288,20 @@ function MeetingSheet({ partner, project, viewer, onClose }: { partner: Partner;
       ) : (
         <>
           <h3 className="subtitle">{t('customer.team.pick_day')}</h3>
-          <div className="picks scroll">
+          <div className="day-pills" data-days>
             {days.map((d) => (
-              <button key={d} type="button" className="pick" aria-pressed={d === day} onClick={() => { setDay(d); setSlotId('') }}>
+              <button key={d} type="button" data-day={d} aria-pressed={d === day} onClick={() => { setDay(d); setSlotId('') }}>
                 {dayName(d, now)}
+                {dayName(d, now) !== shortDay.format(new Date(d)) && <small>{shortDay.format(new Date(d))}</small>}
               </button>
             ))}
           </div>
           <h3 className="subtitle">{t('customer.team.pick_slot')}</h3>
-          <div className="slots">
+          <div className="slot-grid">
             {slots.map((s) => (
-              <button key={s.id} type="button" className="pick" data-slot={s.id} aria-pressed={s.id === slotId} onClick={() => setSlotId(s.id)}>
+              <button key={s.id} type="button" data-slot={s.id} aria-pressed={s.id === slotId} onClick={() => setSlotId(s.id)}>
                 {timeRange(s.start, s.end)}
+                <small>{t('customer.team.free')}</small>
               </button>
             ))}
           </div>
